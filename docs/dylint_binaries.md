@@ -50,7 +50,7 @@ the maintainer's choice and is not set by the workflow.
 
 ## Reproducibility
 
-The host toolchain is pinned in `scripts/dylint_binaries/toolchain` and the build uses `--locked`.
+The host toolchain is pinned in `.github/scripts/dylint_binaries/toolchain` and the build uses `--locked`.
 `SOURCE_DATE_EPOCH` is the commit's timestamp, build paths are remapped, symbols are stripped, and
 archives are written with sorted members, zeroed owners and no gzip timestamp. The same commit
 built at two different paths gives byte-identical binaries and archives; the `Rebuild and compare`

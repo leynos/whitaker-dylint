@@ -16,7 +16,7 @@ on:
   pull_request:
     paths:
       - .github/workflows/dylint-binaries.yml
-      - scripts/dylint_binaries/**
+      - .github/scripts/dylint_binaries/**
       - Cargo.lock
       - cargo-dylint/**
       - dylint-link/**
@@ -91,7 +91,7 @@ jobs:
           [[ -n "$version" && "$version" = "$link_version" ]] || { echo "::error::cargo-dylint ($version) and dylint-link ($link_version) versions differ"; exit 1; }
           {
             echo "version=$version"
-            echo "toolchain=$(tr -d '[:space:]' < scripts/dylint_binaries/toolchain)"
+            echo "toolchain=$(tr -d '[:space:]' < .github/scripts/dylint_binaries/toolchain)"
           } >> "$GITHUB_OUTPUT"
 
   test-scripts:
@@ -102,7 +102,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - run: python3 -I scripts/dylint_binaries/test_release.py
+      - run: python3 -I .github/scripts/dylint_binaries/test_release.py
 
   build:
     name: Build (${{ matrix.target }})
@@ -141,7 +141,7 @@ jobs:
           fetch-depth: 0
 
       - name: Build
-        run: scripts/dylint_binaries/build.sh "${{ matrix.target }}"
+        run: .github/scripts/dylint_binaries/build.sh "${{ matrix.target }}"
 
       - name: Package
         run: |
@@ -149,13 +149,13 @@ jobs:
           py=$(command -v python3 || command -v python)
           SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
           export SOURCE_DATE_EPOCH
-          "$py" -I scripts/dylint_binaries/package.py "${{ matrix.target }}" "${{ needs.plan.outputs.version }}" target dist
+          "$py" -I .github/scripts/dylint_binaries/package.py "${{ matrix.target }}" "${{ needs.plan.outputs.version }}" target dist
 
       - name: Smoke test the packaged binaries
         run: |
           set -euo pipefail
           py=$(command -v python3 || command -v python)
-          "$py" -I scripts/dylint_binaries/smoke.py "${{ matrix.target }}" "${{ needs.plan.outputs.version }}" dist
+          "$py" -I .github/scripts/dylint_binaries/smoke.py "${{ matrix.target }}" "${{ needs.plan.outputs.version }}" dist
 
       - uses: actions/upload-artifact@v7
         with:
@@ -190,10 +190,10 @@ jobs:
         working-directory: second/checkout
         run: |
           set -euo pipefail
-          scripts/dylint_binaries/build.sh x86_64-unknown-linux-gnu
+          .github/scripts/dylint_binaries/build.sh x86_64-unknown-linux-gnu
           SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
           export SOURCE_DATE_EPOCH
-          python3 -I scripts/dylint_binaries/package.py x86_64-unknown-linux-gnu "${{ needs.plan.outputs.version }}" target ../dist
+          python3 -I .github/scripts/dylint_binaries/package.py x86_64-unknown-linux-gnu "${{ needs.plan.outputs.version }}" target ../dist
 
       - name: Compare
         run: |
@@ -237,14 +237,14 @@ jobs:
       - name: Assemble the checksum set and manifest
         run: |
           set -euo pipefail
-          python3 -I scripts/dylint_binaries/release.py assemble dist "${{ needs.plan.outputs.tag || 'dry-run' }}" "$(git rev-parse HEAD)" "${{ needs.plan.outputs.toolchain }}"
+          python3 -I .github/scripts/dylint_binaries/release.py assemble dist "${{ needs.plan.outputs.tag || 'dry-run' }}" "$(git rev-parse HEAD)" "${{ needs.plan.outputs.toolchain }}"
           cat dist/SHA256SUMS | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Publish the release
         if: needs.plan.outputs.publish == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 -I scripts/dylint_binaries/release.py publish dist "${{ needs.plan.outputs.tag }}" "$(git rev-parse HEAD)" "${{ github.repository }}"
+        run: python3 -I .github/scripts/dylint_binaries/release.py publish dist "${{ needs.plan.outputs.tag }}" "$(git rev-parse HEAD)" "${{ github.repository }}"
 
       - name: Keep the dry-run result
         if: needs.plan.outputs.publish != 'true'

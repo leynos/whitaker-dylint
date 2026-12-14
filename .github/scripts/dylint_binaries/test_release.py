@@ -1,6 +1,6 @@
 """Tests for release.py, run against a fake `gh` that records its calls.
 
-python3 -I scripts/dylint_binaries/test_release.py
+python3 -I .github/scripts/dylint_binaries/test_release.py
 """
 
 from __future__ import annotations

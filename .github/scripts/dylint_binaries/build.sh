@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Build cargo-dylint and dylint-link reproducibly.
 #
-# Usage: scripts/dylint_binaries/build.sh TARGET [TARGET_DIR]
+# Usage: .github/scripts/dylint_binaries/build.sh TARGET [TARGET_DIR]
 #
-# The host toolchain comes from scripts/dylint_binaries/toolchain, never from a floating channel.
+# The host toolchain comes from .github/scripts/dylint_binaries/toolchain, never from a floating channel.
 # `dylint/__driver_from_crates_io` keeps the build machine's `driver` path out of the binary, so
 # the binaries run anywhere; without it `cargo dylint` would look for `../driver` on the machine
 # that built it. Release binaries therefore fall back to building the driver from crates.io, and
@@ -11,8 +11,8 @@
 set -euo pipefail
 
 target=${1:?usage: build.sh TARGET [TARGET_DIR]}
-root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
-toolchain=$(tr -d '[:space:]' <"$root/scripts/dylint_binaries/toolchain")
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd -P)
+toolchain=$(tr -d '[:space:]' <"$root/.github/scripts/dylint_binaries/toolchain")
 target_dir=${2:-$root/target}
 cargo_home=${CARGO_HOME:-$HOME/.cargo}
 
