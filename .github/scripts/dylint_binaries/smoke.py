@@ -19,6 +19,20 @@ from pathlib import Path
 
 
 def main(argv: list[str]) -> int:
+    """Check the packaged archives of one target.
+
+    Parameters
+    ----------
+    argv : list[str]
+        Command line: program name, target triple, version, directory holding the archives.
+
+    Returns
+    -------
+    int
+        0 if every archive verifies, extracts to the expected layout and `cargo-dylint` reports the
+        expected version; 1 on a checksum mismatch, a missing binary or a version mismatch; 2 on a
+        usage error.
+    """
     if len(argv) != 4:
         print(__doc__, file=sys.stderr)
         return 2

@@ -56,8 +56,12 @@ the maintainer's choice and is not set by the workflow.
 The host toolchain is pinned in `.github/scripts/dylint_binaries/toolchain` and the build uses `--locked`.
 `SOURCE_DATE_EPOCH` is the commit's timestamp, build paths are remapped, symbols are stripped, and
 archives are written with sorted members, zeroed owners and no gzip timestamp. The same commit
-built at two different paths gives byte-identical binaries and archives; the `Rebuild and compare`
-job checks this for Linux x86_64 on every run and fails the workflow if the two builds differ.
+built at two different paths gives byte-identical binaries and archives. The `Rebuild and compare`
+job checks this for Linux x86_64 on every run and fails the workflow if the two builds differ. The
+other targets use the same settings, but only Linux x86_64 is checked, so this document does not
+promise byte-identical binaries for them. Their archives are built deterministically from whatever
+binary the build produced, and every archive is checked against its checksum before it is
+published.
 
 Binaries are built with `dylint/__driver_from_crates_io`, which keeps the build machine's `driver`
 directory out of the binary. Without it `cargo dylint` would look for `../driver` on the machine

@@ -106,10 +106,12 @@ jobs:
 
       - run: python3 -I .github/scripts/dylint_binaries/test_package.py
 
+      - run: python3 -I .github/scripts/dylint_binaries/test_smoke.py
+
   build:
     name: Build (${{ matrix.target }})
 
-    needs: [plan]
+    needs: [plan, test-scripts]
 
     strategy:
       fail-fast: false
@@ -240,7 +242,8 @@ jobs:
         run: |
           set -euo pipefail
           python3 -I .github/scripts/dylint_binaries/release.py assemble dist "${{ needs.plan.outputs.tag || 'dry-run' }}" "$(git rev-parse HEAD)" "${{ needs.plan.outputs.toolchain }}"
-          cat dist/SHA256SUMS | tee -a "$GITHUB_STEP_SUMMARY"
+          (cd dist && sha256sum --check --quiet SHA256SUMS)
+          tee -a "$GITHUB_STEP_SUMMARY" < dist/SHA256SUMS
 
       - name: Publish the release
         if: needs.plan.outputs.publish == 'true'

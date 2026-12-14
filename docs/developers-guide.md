@@ -23,13 +23,16 @@ Running the tests:
 ```sh
 python3 -I .github/scripts/dylint_binaries/test_release.py
 python3 -I .github/scripts/dylint_binaries/test_package.py
+python3 -I .github/scripts/dylint_binaries/test_smoke.py
 ```
 
 `test_release.py` runs `release.py` against a fake `gh` that records its calls. One test walks every
 combination of a three-asset release (each asset absent, identical or different; draft or
 published; with or without an unexpected asset) and checks that a published release is never
 modified, that a draft is completed only when every asset it already holds is identical, and that
-nothing is ever deleted. The workflow runs both test files before it builds anything.
+nothing is ever deleted. `release.py` keeps deciding (`plan`, a pure function) apart from reading
+GitHub (`release_assets`) and acting on it (`publish`), and takes `gh` as a parameter. The workflow
+runs all three test files, and the builds wait for them.
 
 Triggers: a pull request that touches the build runs the whole workflow as a dry run, and so does a
 manual dispatch with `dry_run` left on. Only a `binaries-v*` tag, or a dispatch with `dry_run` off

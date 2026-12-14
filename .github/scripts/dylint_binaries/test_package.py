@@ -1,4 +1,4 @@
-"""Tests for package.py and smoke.py.
+"""Tests for package.py.
 
 python3 -I .github/scripts/dylint_binaries/test_package.py
 """

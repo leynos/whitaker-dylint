@@ -26,6 +26,18 @@ TOOLS = ("cargo-dylint", "dylint-link")
 
 
 def sha256_file(path: Path) -> str:
+    """Return the SHA-256 digest of a file.
+
+    Parameters
+    ----------
+    path : Path
+        File to hash.
+
+    Returns
+    -------
+    str
+        Lowercase hexadecimal digest.
+    """
     digest = hashlib.sha256()
     with path.open("rb") as handle:
         for chunk in iter(lambda: handle.read(1 << 20), b""):
@@ -34,6 +46,19 @@ def sha256_file(path: Path) -> str:
 
 
 def write_tgz(archive: Path, stem: str, binary: Path, epoch: int) -> None:
+    """Write a deterministic gzip-compressed tar archive holding one binary.
+
+    Parameters
+    ----------
+    archive : Path
+        Archive to create.
+    stem : str
+        Name of the top-level directory inside the archive.
+    binary : Path
+        Binary to store as `<stem>/<binary name>`.
+    epoch : int
+        Modification time of every member, in seconds since the epoch.
+    """
     payload = binary.read_bytes()
     raw = io.BytesIO()
     with tarfile.open(fileobj=raw, mode="w", format=tarfile.GNU_FORMAT) as tar:
@@ -62,6 +87,19 @@ def write_tgz(archive: Path, stem: str, binary: Path, epoch: int) -> None:
 
 
 def write_zip(archive: Path, stem: str, binary: Path, epoch: int) -> None:
+    """Write a deterministic zip archive holding one binary.
+
+    Parameters
+    ----------
+    archive : Path
+        Archive to create.
+    stem : str
+        Name of the top-level directory inside the archive.
+    binary : Path
+        Binary to store as `<stem>/<binary name>`.
+    epoch : int
+        Modification time of the member, in seconds since the epoch, clamped to 1980 or later.
+    """
     # ZIP cannot store times before 1980; SOURCE_DATE_EPOCH is far later, but clamp anyway.
     stamp = max(epoch, 315532800)
     date_time = time.gmtime(stamp)[:6]
@@ -73,6 +111,21 @@ def write_zip(archive: Path, stem: str, binary: Path, epoch: int) -> None:
 
 
 def main(argv: list[str]) -> int:
+    """Package both tools for one target and write their checksum sidecars.
+
+    Requires the `SOURCE_DATE_EPOCH` environment variable, the commit time in seconds, so archives
+    do not depend on when they were built.
+
+    Parameters
+    ----------
+    argv : list[str]
+        Command line: program name, target triple, version, target directory, output directory.
+
+    Returns
+    -------
+    int
+        0 on success, 1 if a built binary is missing, 2 on a usage error.
+    """
     if len(argv) != 5:
         print(__doc__, file=sys.stderr)
         return 2

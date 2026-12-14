@@ -20,7 +20,17 @@ cargo_home=${CARGO_HOME:-$HOME/.cargo}
 SOURCE_DATE_EPOCH=$(git -C "$root" log -1 --format=%ct)
 export SOURCE_DATE_EPOCH
 
-flags=("--remap-path-prefix=$root=/build" "--remap-path-prefix=$cargo_home=/cargo" "-Cstrip=symbols")
+# Git Bash on Windows reports MSYS paths (`/d/a/...`), but rustc emits native ones (`D:\a\...`),
+# and a remap prefix only matches the form rustc uses.
+native_path() {
+    if command -v cygpath >/dev/null 2>&1; then
+        cygpath -w "$1"
+    else
+        printf '%s' "$1"
+    fi
+}
+
+flags=("--remap-path-prefix=$(native_path "$root")=/build" "--remap-path-prefix=$(native_path "$cargo_home")=/cargo" "-Cstrip=symbols")
 case "$target" in
     *-windows-msvc) flags+=("-Clink-arg=/Brepro") ;;
 esac

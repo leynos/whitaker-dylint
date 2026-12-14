@@ -6,6 +6,7 @@ python3 -I .github/scripts/dylint_binaries/test_release.py
 from __future__ import annotations
 
 import hashlib
+import importlib
 import itertools
 import json
 import os
@@ -18,6 +19,9 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 RELEASE = HERE / "release.py"
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(HERE))
+release_module = importlib.import_module("release")
 
 FAKE_GH = """#!/usr/bin/env python3
 import json, os, sys
@@ -26,12 +30,20 @@ state = json.load(open(state_path))
 args = sys.argv[1:]
 state["calls"].append(args)
 json.dump(state, open(state_path, "w"))
-if args[:2] == ["api", f"repos/{os.environ['FAKE_GH_REPO']}/releases/tags/{os.environ['FAKE_GH_TAG']}"]:
-    release = state["release"]
-    if release is None:
+repo, tag = os.environ["FAKE_GH_REPO"], os.environ["FAKE_GH_TAG"]
+if args[0] == "api" and os.environ.get("FAKE_GH_API_FAILS"):
+    print("gh: HTTP 500 (server error)", file=sys.stderr)
+    sys.exit(1)
+release = state["release"]
+if args[:3] == ["api", "--paginate", "--slurp"] and args[3].startswith(f"repos/{repo}/releases?"):
+    # The list endpoint includes drafts. One page, holding at most one release.
+    print(json.dumps([[] if release is None else [{**release, "tag_name": tag}]]))
+elif args[:2] == ["api", f"repos/{repo}/releases/tags/{tag}"]:
+    # GitHub's by-tag endpoint never returns a draft.
+    if release is None or release["draft"]:
         print("gh: Not Found (HTTP 404)", file=sys.stderr)
         sys.exit(1)
-    print(json.dumps(release))
+    print(json.dumps({**release, "tag_name": tag}))
 elif args[:2] == ["release", "create"]:
     state["release"] = {"draft": True, "assets": []}
 elif args[:2] == ["release", "upload"]:
@@ -111,11 +123,30 @@ class ReleaseTest(unittest.TestCase):
     def test_assemble_writes_sums_and_manifest(self) -> None:
         self.assemble()
         sums = (self.dist / "SHA256SUMS").read_text().splitlines()
+        expected = [
+            f"{digest(p.read_bytes())}  {p.name}"
+            for p in sorted(self.dist.iterdir())
+            if p.name not in ("SHA256SUMS", "manifest.json")
+        ]
+        self.assertEqual(sums, expected)
         self.assertEqual(len(sums), 4)
         self.assertNotIn("manifest.json", (self.dist / "SHA256SUMS").read_text())
         manifest = json.loads((self.dist / "manifest.json").read_text())
         self.assertEqual(manifest["source_commit"], "abc")
+        self.assertEqual(manifest["toolchain"], "1.100.1")
         self.assertEqual(len(manifest["assets"]), 2)
+        for asset in manifest["assets"]:
+            sidecar = (self.dist / f"{asset['name']}.sha256").read_text().split()[0]
+            self.assertEqual(asset["sha256"], sidecar)
+            self.assertEqual(asset["size"], (self.dist / asset["name"]).stat().st_size)
+        result = subprocess.run(
+            ["sha256sum", "--check", "--quiet", "SHA256SUMS"],
+            cwd=self.dist,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_assemble_rejects_a_stale_checksum(self) -> None:
         sidecar = next(self.dist.glob("cargo-dylint*.sha256"))
@@ -201,6 +232,60 @@ class ReleaseTest(unittest.TestCase):
         verbs = [c[:2] for c in self.calls() if c[0] == "release"]
         self.assertNotIn(["release", "edit"], verbs)
         self.assertTrue(json.loads(self.state.read_text())["release"]["draft"])
+
+    def test_a_failing_release_lookup_stops_before_any_change(self) -> None:
+        self.assemble()
+        self.start(None)
+        result = self.run_release(
+            "publish",
+            str(self.dist),
+            "binaries-v1",
+            "abc",
+            "o/r",
+            FAKE_GH_API_FAILS="1",
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("HTTP 500", result.stderr)
+        self.assertEqual([c for c in self.calls() if c[0] == "release"], [])
+
+    def test_reading_a_release_changes_nothing(self) -> None:
+        calls: list[tuple[str, ...]] = []
+
+        def run(*args: str) -> str:
+            calls.append(args)
+            release = {
+                "tag_name": "t",
+                "draft": True,
+                "assets": [{"name": "a", "digest": "sha256:" + "1" * 64}],
+            }
+            return json.dumps([[release]])
+
+        remote = release_module.release_assets("o/r", "t", run)
+        self.assertEqual(remote, release_module.Remote({"a": "1" * 64}, True))
+        self.assertEqual([c for c in calls if c[0] == "release"], [])
+        self.assertTrue(all(c[0] == "api" for c in calls))
+
+    def test_two_releases_with_one_tag_are_refused(self) -> None:
+        release = {"tag_name": "t", "draft": True, "assets": []}
+        with self.assertRaises(release_module.ReleaseError):
+            release_module.release_assets(
+                "o/r", "t", lambda *_: json.dumps([[release], [release]])
+            )
+
+    def test_the_plan_is_a_pure_function_of_the_digests(self) -> None:
+        plan, remote_type = release_module.plan, release_module.Remote
+        local = {"a": "1", "b": "2"}
+        self.assertEqual(plan(local, None), release_module.Plan("create", ("a", "b")))
+        self.assertEqual(plan(local, remote_type(local, False)).action, "noop")
+        self.assertEqual(plan(local, remote_type({"a": "1"}, False)).action, "refuse")
+        self.assertEqual(
+            plan(local, remote_type({"a": "1"}, True)),
+            release_module.Plan("complete", ("b",)),
+        )
+        self.assertEqual(plan(local, remote_type({"a": "9"}, True)).action, "refuse")
+        self.assertEqual(
+            plan(local, remote_type({**local, "z": "3"}, True)).action, "refuse"
+        )
 
     def test_every_release_state_obeys_the_immutability_invariants(self) -> None:
         """Enumerate the whole state space of a three-asset release instead of sampling it.
