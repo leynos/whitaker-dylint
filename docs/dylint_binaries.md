@@ -61,7 +61,10 @@ job checks this for Linux x86_64 on every run and fails the workflow if the two 
 other targets use the same settings, but only Linux x86_64 is checked, so this document does not
 promise byte-identical binaries for them. Their archives are built deterministically from whatever
 binary the build produced, and every archive is checked against its checksum before it is
-published.
+published. Every target's smoke test also scans the extracted binaries for the checkout and home
+directories of the machine that built them and fails if either appears, so a leaked build path
+cannot ship unnoticed. On Windows the C code in libgit2 embeds its own source path; the build
+trims it with `/d1trimfile`.
 
 Binaries are built with `dylint/__driver_from_crates_io`, which keeps the build machine's `driver`
 directory out of the binary. Without it `cargo dylint` would look for `../driver` on the machine
@@ -92,3 +95,39 @@ Whitaker:
   the pinned copy, which closes leynos/whitaker#730.
 - The installer's `HttpDownloader`: use the same base URL for the two dependency archives.
 - `installer/dependency-binaries.toml`: no change to the archive naming is needed.
+
+The binaries are not what carries the `declare_lint!` fix. `dylint_linting` is a library that every
+Whitaker lint crate compiles against, so the fix only reaches Whitaker's lints once its lint
+crates depend on this fork instead of the crates.io release, for example:
+
+```toml
+dylint_linting = { git = "https://github.com/leynos/whitaker-dylint", tag = "<tag>" }
+```
+
+A git dependency needs the same tag, or a revision, in every lint crate and in `dylint_testing`
+and `dylint_internal` when those are used, because the crates must agree on one `dylint_linting`.
+Publishing the forked crates to a registry would work too, but is not set up here. Both steps
+belong to the Whitaker switch-over and are not done by this repository.
+
+## Driver builds
+
+`cargo-dylint` builds a driver per toolchain the first time it needs one. These binaries are built
+with `dylint/__driver_from_crates_io`, so that first build compiles the crates.io `dylint_driver`
+of the same version as the binary (6.6.0 today). That path was checked in isolation on
+`nightly-2026-11-26` and `nightly-2026-12-10`, the toolchain that Whitaker's Clippy pin names
+and the one before it: a package depending on `dylint_driver = "=6.6.0"`, built as `cargo-dylint` builds it,
+compiled on both, and each resulting driver reported `6.6.0`. Re-check this
+when a new nightly breaks `rustc_private` users, since the crates.io driver is not tested against
+a nightly newer than its release.
+
+### Future work: prebuilt drivers
+
+Prebuilt `dylint-driver` assets are not published. The Unix driver that `cargo-dylint` builds
+carries an absolute `RUNPATH` into the builder's rustup toolchain (`<rustup>/toolchains/<name>/lib`),
+and `cargo-dylint`'s `-V` probe runs without `LD_LIBRARY_PATH`, so a driver built on one machine
+fails that probe on another unless the rustup directory is the same, and `cargo-dylint` then
+silently rebuilds it. GitHub-hosted and Ubicloud runners share `/home/runner/.rustup`, so
+assets built in CI would work there and nowhere else. If prebuilt drivers are wanted, publish
+them per toolchain and platform for the CI layout only, name that assumption in the asset name or
+documentation, and have the consumer check the `RUNPATH` at install time. Enforcing "never
+rebuild" additionally needs `--no-driver-build` (fork PR 1).

@@ -4,7 +4,9 @@
 Usage: smoke.py TARGET VERSION DIST
 
 Verifies each archive against its `.sha256` sidecar, extracts it into a fresh directory, checks the
-member layout, and runs `cargo-dylint dylint --version`, which must report VERSION.
+member layout, checks that the binary embeds neither the working directory nor the home directory of
+the machine running the check (the build machine, in CI), and runs `cargo-dylint dylint --version`,
+which must report VERSION.
 """
 
 from __future__ import annotations
@@ -16,6 +18,39 @@ import tarfile
 import tempfile
 import zipfile
 from pathlib import Path
+
+
+def builder_paths(binary: Path) -> dict[str, int]:
+    """Count the builder's own paths embedded in a binary.
+
+    The checkout and the Cargo home live under the working directory and the home directory, so
+    any occurrence means a path leaked past `--remap-path-prefix` (or its C compiler equivalent)
+    and the binary depends on where it was built.
+
+    Parameters
+    ----------
+    binary : Path
+        The extracted binary to scan.
+
+    Returns
+    -------
+    dict[str, int]
+        Each forbidden path that occurs in the binary, with its number of occurrences; empty when
+        the binary is clean.
+    """
+    data = binary.read_bytes()
+    found: dict[str, int] = {}
+    for root in (Path.cwd(), Path.home()):
+        text = str(root)
+        if len(text) < 4:
+            continue
+        for form in {text, text.replace("\\", "/"), text.replace("/", "\\")}:
+            count = data.count(form.encode("utf-8")) + data.count(
+                form.encode("utf-16-le")
+            )
+            if count:
+                found[form] = count
+    return found
 
 
 def main(argv: list[str]) -> int:
@@ -30,7 +65,8 @@ def main(argv: list[str]) -> int:
     -------
     int
         0 if every archive verifies, extracts to the expected layout and `cargo-dylint` reports the
-        expected version; 1 on a checksum mismatch, a missing binary or a version mismatch; 2 on a
+        expected version and no builder path is embedded; 1 on a checksum mismatch, a missing
+        binary, an embedded builder path or a version mismatch; 2 on a
         usage error.
     """
     if len(argv) != 4:
@@ -67,6 +103,14 @@ def main(argv: list[str]) -> int:
             if not binary.is_file():
                 print(
                     f"smoke.py: {archive.name} lacks {stem}/{binary.name}",
+                    file=sys.stderr,
+                )
+                return 1
+            leaks = builder_paths(binary)
+            print(f"{binary.name}: {sum(leaks.values())} builder path occurrences")
+            if leaks:
+                print(
+                    f"smoke.py: {archive.name} embeds builder paths: {leaks}",
                     file=sys.stderr,
                 )
                 return 1

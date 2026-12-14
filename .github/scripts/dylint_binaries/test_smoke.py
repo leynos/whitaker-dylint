@@ -32,12 +32,12 @@ class SmokeTest(unittest.TestCase):
     def tearDown(self) -> None:
         self.tmp.cleanup()
 
-    def build(self, reported: str = VERSION) -> Path:
+    def build(self, reported: str = VERSION, extra: str = "") -> Path:
         """Package a fake `cargo-dylint` that reports `reported`, and a fake `dylint-link`."""
         release = self.root / "target" / TARGET / "release"
         release.mkdir(parents=True)
         for tool, body in (
-            ("cargo-dylint", f"#!/bin/sh\necho 'cargo-dylint {reported}'\n"),
+            ("cargo-dylint", f"#!/bin/sh\n{extra}echo 'cargo-dylint {reported}'\n"),
             ("dylint-link", "#!/bin/sh\nexit 0\n"),
         ):
             binary = release / tool
@@ -60,9 +60,12 @@ class SmokeTest(unittest.TestCase):
         )
         return dist
 
-    def smoke(self, *args: str) -> subprocess.CompletedProcess[str]:
+    def smoke(
+        self, *args: str, cwd: Path | None = None
+    ) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
             [sys.executable, "-I", str(SMOKE), *args],
+            cwd=cwd,
             capture_output=True,
             text=True,
             check=False,
@@ -98,6 +101,18 @@ class SmokeTest(unittest.TestCase):
         result = self.smoke(TARGET, VERSION, str(self.build(reported="9.9.9")))
         self.assertEqual(result.returncode, 1)
         self.assertIn("expected", result.stderr)
+
+    def test_a_binary_embedding_the_build_directory_fails(self) -> None:
+        # The smoke check runs from the build directory in CI, so that directory must not leak.
+        dist = self.build(extra=f"# built in {self.root}\n")
+        result = self.smoke(TARGET, VERSION, str(dist), cwd=self.root)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("embeds builder paths", result.stderr)
+
+    def test_a_clean_binary_reports_zero_builder_paths(self) -> None:
+        result = self.smoke(TARGET, VERSION, str(self.build()), cwd=self.root)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("0 builder path occurrences", result.stdout)
 
     def test_wrong_arguments_are_a_usage_error(self) -> None:
         self.assertEqual(self.smoke(TARGET).returncode, 2)

@@ -32,7 +32,12 @@ native_path() {
 
 flags=("--remap-path-prefix=$(native_path "$root")=/build" "--remap-path-prefix=$(native_path "$cargo_home")=/cargo" "-Cstrip=symbols")
 case "$target" in
-    *-windows-msvc) flags+=("-Clink-arg=/Brepro") ;;
+    *-windows-msvc)
+        flags+=("-Clink-arg=/Brepro")
+        # C dependencies such as libgit2 embed `__FILE__`, which `--remap-path-prefix` does not
+        # reach; `cl` trims a path prefix from it with /d1trimfile, which the `cc` crate passes on.
+        export "CFLAGS_${target//-/_}=/d1trimfile:$(native_path "$cargo_home")\\ /d1trimfile:$(native_path "$root")\\"
+        ;;
 esac
 export RUSTFLAGS="${flags[*]}"
 export CARGO_INCREMENTAL=0
