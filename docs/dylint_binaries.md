@@ -23,7 +23,7 @@ the source commit, the host toolchain and each asset's digest, size, tool and ta
 The Linux x86_64 binaries are built on Ubuntu 22.04, so they need no glibc newer than 2.35.
 
 Maintaining the machinery needs Python 3.12 or later and the GitHub CLI (`gh`); see
-[the developer's guide](developers-guide.md).
+[the developer's guide].
 
 ## Triggers
 
@@ -64,7 +64,10 @@ binary the build produced, and every archive is checked against its checksum bef
 published. Every target's smoke test also scans the extracted binaries for the checkout and home
 directories of the machine that built them and fails if either appears, so a leaked build path
 cannot ship unnoticed. On Windows the C code in libgit2 embeds its own source path; the build
-trims it with `/d1trimfile`.
+trims it with `/d1trimfile`. That MSVC switch is not documented by Microsoft, so nothing here
+promises it keeps working; the evidence is the smoke test itself, which reported 0 builder path
+occurrences for both Windows binaries in the dry run of the workflow at commit `ae35005e` (the
+count was 1, the libgit2 path, before the switch was added).
 
 Binaries are built with `dylint/__driver_from_crates_io`, which keeps the build machine's `driver`
 directory out of the binary. Without it `cargo dylint` would look for `../driver` on the machine
@@ -131,3 +134,5 @@ assets built in CI would work there and nowhere else. If prebuilt drivers are wa
 them per toolchain and platform for the CI layout only, name that assumption in the asset name or
 documentation, and have the consumer check the `RUNPATH` at install time. Enforcing "never
 rebuild" additionally needs `--no-driver-build` (fork PR 1).
+
+[the developer's guide]: developers-guide.md

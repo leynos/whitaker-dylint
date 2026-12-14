@@ -7,7 +7,7 @@ instructions are in `CONTRIBUTING.md`.
 
 The `Dylint binaries` workflow and the scripts under `.github/scripts/dylint_binaries/` build and
 publish `cargo-dylint` and `dylint-link`. What a release contains and how a consumer verifies it are
-in [Prebuilt Dylint binaries](dylint_binaries.md). This section is for people changing the machinery.
+in [Prebuilt Dylint binaries]. This section is for people changing the machinery.
 
 Requirements:
 
@@ -41,3 +41,5 @@ artifact.
 
 `release.yml` is upstream's crates.io release workflow. Every job in it is guarded with
 `if: github.repository == 'trailofbits/dylint'`, so it does nothing in this fork.
+
+[Prebuilt Dylint binaries]: dylint_binaries.md
