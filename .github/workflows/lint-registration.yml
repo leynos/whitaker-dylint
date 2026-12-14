@@ -29,6 +29,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # These dates are pinned on purpose: this is a compatibility matrix, and each date is
+        # the nightly on one side of a known break in rustc's `declare_lint!`. Moving them would
+        # stop the matrix testing the boundaries (see docs/nightly_compatibility.md). Do not
+        # replace them with `nightly`, which would make this workflow flaky.
         toolchain:
           # Before every known break.
           - nightly-2026-05-28
@@ -37,7 +41,9 @@ jobs:
           # `#![feature(default_field_values)]`: the break is between these two.
           - nightly-2026-10-21
           - nightly-2026-10-22
-          # `declare_lint!` requires a trailing comma after the description.
+          # `declare_lint!` requires a trailing comma after the description
+          # (rust-lang/rust#167285). This is also the nightly Clippy pinned at rust-clippy
+          # eb47bad1, which lint libraries using `clippy_utils` must build against.
           - nightly-2026-12-10
 
     runs-on: ubuntu-latest
