@@ -1,0 +1,58 @@
+name: Lint registration
+
+# Builds the smallest possible lint library (fixtures/declare_lint_registration) against nightlies
+# on both sides of each break in rustc's `declare_lint!`. nightly-2026-12-10 is the nightly Clippy
+# pinned when `declare_lint!` began requiring a trailing comma (rust-lang/rust#167285).
+
+on:
+  merge_group:
+  pull_request:
+    paths:
+      - .github/workflows/lint-registration.yml
+      - fixtures/declare_lint_registration/**
+      - utils/linting/**
+  schedule:
+    - cron: "0 4 * * tue"
+  workflow_dispatch:
+
+concurrency:
+  group: lint-registration-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: build (${{ matrix.toolchain }})
+
+    strategy:
+      fail-fast: false
+      matrix:
+        toolchain:
+          # Before every known break.
+          - nightly-2026-05-28
+          - nightly-2026-08-20
+          # `declare_lint!` builds `Lint` with `..`, so lint libraries must enable
+          # `#![feature(default_field_values)]`: the break is between these two.
+          - nightly-2026-10-21
+          - nightly-2026-10-22
+          # `declare_lint!` requires a trailing comma after the description.
+          - nightly-2026-12-10
+
+    runs-on: ubuntu-latest
+
+    timeout-minutes: 20
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install toolchain
+        run: >
+          rustup toolchain install "${{ matrix.toolchain }}" --profile minimal
+          --component rustc-dev --component llvm-tools-preview
+
+      - name: Build the lint library
+        env:
+          RUSTUP_TOOLCHAIN: ${{ matrix.toolchain }}
+        run: cargo build --manifest-path fixtures/declare_lint_registration/Cargo.toml
