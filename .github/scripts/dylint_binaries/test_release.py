@@ -6,6 +6,7 @@ python3 -I .github/scripts/dylint_binaries/test_release.py
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
 import os
 import stat
@@ -36,7 +37,11 @@ elif args[:2] == ["release", "create"]:
 elif args[:2] == ["release", "upload"]:
     data = open(args[-1], "rb").read()
     import hashlib
-    state["release"]["assets"].append({"name": os.path.basename(args[-1]), "digest": "sha256:" + hashlib.sha256(data).hexdigest()})
+    name = os.path.basename(args[-1])
+    digest = hashlib.sha256(data).hexdigest()
+    if name == os.environ.get("FAKE_GH_CORRUPT"):
+        digest = "f" * 64
+    state["release"]["assets"].append({"name": name, "digest": "sha256:" + digest})
 elif args[:2] == ["release", "edit"]:
     state["release"]["draft"] = False
 json.dump(state, open(state_path, "w"))
@@ -76,10 +81,10 @@ class ReleaseTest(unittest.TestCase):
     def tearDown(self) -> None:
         self.tmp.cleanup()
 
-    def run_release(self, *args: str) -> subprocess.CompletedProcess[str]:
+    def run_release(self, *args: str, **env: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
             [sys.executable, "-I", str(RELEASE), *args],
-            env=self.env,
+            env={**self.env, **env},
             capture_output=True,
             text=True,
             check=False,
@@ -179,6 +184,92 @@ class ReleaseTest(unittest.TestCase):
         )
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual([c for c in self.calls() if c[0] == "release"], [])
+
+    def test_upload_whose_recorded_digest_differs_is_never_published(self) -> None:
+        self.assemble()
+        self.start(None)
+        corrupt = next(self.dist.glob("cargo-dylint*.tgz")).name
+        result = self.run_release(
+            "publish",
+            str(self.dist),
+            "binaries-v1",
+            "abc",
+            "o/r",
+            FAKE_GH_CORRUPT=corrupt,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        verbs = [c[:2] for c in self.calls() if c[0] == "release"]
+        self.assertNotIn(["release", "edit"], verbs)
+        self.assertTrue(json.loads(self.state.read_text())["release"]["draft"])
+
+    def test_every_release_state_obeys_the_immutability_invariants(self) -> None:
+        """Enumerate the whole state space of a three-asset release instead of sampling it.
+
+        Each local asset is absent, present and identical, or present with a different digest; the
+        release is a draft or published; and it may hold one asset that this build does not have.
+        """
+        for name in list(self.dist.iterdir()):
+            name.unlink()
+        names = ("a.tgz", "b.tgz", "SHA256SUMS")
+        for name in names:
+            (self.dist / name).write_bytes(name.encode())
+        local = {name: digest(name.encode()) for name in names}
+        for draft, extra, *states in itertools.product(
+            (False, True), (False, True), *[("absent", "same", "other")] * 3
+        ):
+            with self.subTest(draft=draft, extra=extra, states=states):
+                remote = []
+                for name, state in zip(names, states, strict=True):
+                    if state != "absent":
+                        remote.append(
+                            {
+                                "name": name,
+                                "digest": "sha256:"
+                                + (local[name] if state == "same" else "0" * 64),
+                            }
+                        )
+                if extra:
+                    remote.append(
+                        {"name": "unexpected.tgz", "digest": "sha256:" + "2" * 64}
+                    )
+                self.start({"draft": draft, "assets": remote})
+                result = self.run_release(
+                    "publish", str(self.dist), "binaries-v1", "abc", "o/r"
+                )
+                release_calls = [c[:2] for c in self.calls() if c[0] == "release"]
+                self.assertNotIn(["release", "delete"], release_calls)
+                self.assertFalse(
+                    any(
+                        c[0] == "release" and c[1].startswith("delete")
+                        for c in self.calls()
+                    )
+                )
+                conflicts = extra or "other" in states
+                identical = (
+                    not extra and "absent" not in states and "other" not in states
+                )
+                if not draft and identical:
+                    self.assertEqual(result.returncode, 0)
+                    self.assertEqual(release_calls, [])
+                elif not draft or conflicts:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual(release_calls, [])
+                else:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    uploads = {
+                        Path(c[-1]).name
+                        for c in self.calls()
+                        if c[:2] == ["release", "upload"]
+                    }
+                    self.assertEqual(
+                        uploads,
+                        {
+                            n
+                            for n, s in zip(names, states, strict=True)
+                            if s == "absent"
+                        },
+                    )
+                    self.assertEqual(release_calls[-1], ["release", "edit"])
 
 
 if __name__ == "__main__":

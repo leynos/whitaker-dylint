@@ -104,6 +104,8 @@ jobs:
 
       - run: python3 -I .github/scripts/dylint_binaries/test_release.py
 
+      - run: python3 -I .github/scripts/dylint_binaries/test_package.py
+
   build:
     name: Build (${{ matrix.target }})
 

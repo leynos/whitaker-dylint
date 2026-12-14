@@ -22,6 +22,9 @@ the source commit, the host toolchain and each asset's digest, size, tool and ta
 
 The Linux x86_64 binaries are built on Ubuntu 22.04, so they need no glibc newer than 2.35.
 
+Maintaining the machinery needs Python 3.12 or later and the GitHub CLI (`gh`); see
+[the developer's guide](developers-guide.md).
+
 ## Triggers
 
 Nothing in the workflow creates a tag or chooses a version. The maintainer does that:
