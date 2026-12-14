@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# Build cargo-dylint and dylint-link reproducibly.
+#
+# Usage: scripts/dylint_binaries/build.sh TARGET [TARGET_DIR]
+#
+# The host toolchain comes from scripts/dylint_binaries/toolchain, never from a floating channel.
+# `dylint/__driver_from_crates_io` keeps the build machine's `driver` path out of the binary, so
+# the binaries run anywhere; without it `cargo dylint` would look for `../driver` on the machine
+# that built it. Release binaries therefore fall back to building the driver from crates.io, and
+# dylint-driver assets (see docs/dylint_binaries.md) exist so consumers need not.
+set -euo pipefail
+
+target=${1:?usage: build.sh TARGET [TARGET_DIR]}
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
+toolchain=$(tr -d '[:space:]' <"$root/scripts/dylint_binaries/toolchain")
+target_dir=${2:-$root/target}
+cargo_home=${CARGO_HOME:-$HOME/.cargo}
+
+# Seconds since the epoch of the commit being built, so that nothing depends on the build time.
+SOURCE_DATE_EPOCH=$(git -C "$root" log -1 --format=%ct)
+export SOURCE_DATE_EPOCH
+
+flags=("--remap-path-prefix=$root=/build" "--remap-path-prefix=$cargo_home=/cargo" "-Cstrip=symbols")
+case "$target" in
+    *-windows-msvc) flags+=("-Clink-arg=/Brepro") ;;
+esac
+export RUSTFLAGS="${flags[*]}"
+export CARGO_INCREMENTAL=0
+
+cd "$root"
+rustup toolchain install "$toolchain" --profile minimal --target "$target" >/dev/null
+cargo "+$toolchain" build --locked --release --target "$target" --target-dir "$target_dir" \
+    -p cargo-dylint -p dylint-link --features=dylint/__driver_from_crates_io

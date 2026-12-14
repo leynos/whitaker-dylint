@@ -1,0 +1,185 @@
+"""Tests for release.py, run against a fake `gh` that records its calls.
+
+python3 -I scripts/dylint_binaries/test_release.py
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+RELEASE = HERE / "release.py"
+
+FAKE_GH = """#!/usr/bin/env python3
+import json, os, sys
+state_path = os.environ["FAKE_GH_STATE"]
+state = json.load(open(state_path))
+args = sys.argv[1:]
+state["calls"].append(args)
+json.dump(state, open(state_path, "w"))
+if args[:2] == ["api", f"repos/{os.environ['FAKE_GH_REPO']}/releases/tags/{os.environ['FAKE_GH_TAG']}"]:
+    release = state["release"]
+    if release is None:
+        print("gh: Not Found (HTTP 404)", file=sys.stderr)
+        sys.exit(1)
+    print(json.dumps(release))
+elif args[:2] == ["release", "create"]:
+    state["release"] = {"draft": True, "assets": []}
+elif args[:2] == ["release", "upload"]:
+    data = open(args[-1], "rb").read()
+    import hashlib
+    state["release"]["assets"].append({"name": os.path.basename(args[-1]), "digest": "sha256:" + hashlib.sha256(data).hexdigest()})
+elif args[:2] == ["release", "edit"]:
+    state["release"]["draft"] = False
+json.dump(state, open(state_path, "w"))
+"""
+
+
+def digest(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+class ReleaseTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        root = Path(self.tmp.name)
+        self.dist = root / "dist"
+        self.dist.mkdir()
+        self.bin = root / "bin"
+        self.bin.mkdir()
+        gh = self.bin / "gh"
+        gh.write_text(FAKE_GH, encoding="utf-8")
+        gh.chmod(gh.stat().st_mode | stat.S_IXUSR)
+        self.state = root / "state.json"
+        self.env = {
+            **os.environ,
+            "PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}",
+            "FAKE_GH_STATE": str(self.state),
+            "FAKE_GH_REPO": "o/r",
+            "FAKE_GH_TAG": "binaries-v1",
+        }
+        for tool in ("cargo-dylint", "dylint-link"):
+            archive = self.dist / f"{tool}-x86_64-unknown-linux-gnu-v6.6.0.tgz"
+            archive.write_bytes(tool.encode())
+            (self.dist / f"{archive.name}.sha256").write_text(
+                f"{digest(tool.encode())}  {archive.name}\n"
+            )
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def run_release(self, *args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, "-I", str(RELEASE), *args],
+            env=self.env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def assemble(self) -> None:
+        result = self.run_release(
+            "assemble", str(self.dist), "binaries-v1", "abc", "1.100.1"
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def start(self, release: dict | None) -> None:
+        self.state.write_text(json.dumps({"calls": [], "release": release}))
+
+    def calls(self) -> list[list[str]]:
+        return json.loads(self.state.read_text())["calls"]
+
+    def remote_assets(self) -> list[dict]:
+        return [
+            {"name": p.name, "digest": f"sha256:{digest(p.read_bytes())}"}
+            for p in sorted(self.dist.iterdir())
+        ]
+
+    def test_assemble_writes_sums_and_manifest(self) -> None:
+        self.assemble()
+        sums = (self.dist / "SHA256SUMS").read_text().splitlines()
+        self.assertEqual(len(sums), 4)
+        self.assertNotIn("manifest.json", (self.dist / "SHA256SUMS").read_text())
+        manifest = json.loads((self.dist / "manifest.json").read_text())
+        self.assertEqual(manifest["source_commit"], "abc")
+        self.assertEqual(len(manifest["assets"]), 2)
+
+    def test_assemble_rejects_a_stale_checksum(self) -> None:
+        sidecar = next(self.dist.glob("cargo-dylint*.sha256"))
+        sidecar.write_text(f"{'0' * 64}  {sidecar.name.removesuffix('.sha256')}\n")
+        result = self.run_release("assemble", str(self.dist), "t", "c", "1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((self.dist / "SHA256SUMS").exists())
+
+    def test_new_release_is_drafted_filled_verified_then_published(self) -> None:
+        self.assemble()
+        self.start(None)
+        result = self.run_release(
+            "publish", str(self.dist), "binaries-v1", "abc", "o/r"
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        verbs = [c[:2] for c in self.calls() if c[0] == "release"]
+        self.assertEqual(verbs[0], ["release", "create"])
+        self.assertEqual(verbs[-1], ["release", "edit"])
+        self.assertIn(
+            "--draft", next(c for c in self.calls() if c[:2] == ["release", "create"])
+        )
+        self.assertEqual(verbs.count(["release", "upload"]), 6)
+
+    def test_published_identical_release_is_left_alone(self) -> None:
+        self.assemble()
+        self.start({"draft": False, "assets": self.remote_assets()})
+        result = self.run_release(
+            "publish", str(self.dist), "binaries-v1", "abc", "o/r"
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([c for c in self.calls() if c[0] == "release"], [])
+
+    def test_published_release_that_differs_is_never_modified(self) -> None:
+        self.assemble()
+        assets = self.remote_assets()
+        assets[0]["digest"] = "sha256:" + "0" * 64
+        self.start({"draft": False, "assets": assets})
+        result = self.run_release(
+            "publish", str(self.dist), "binaries-v1", "abc", "o/r"
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual([c for c in self.calls() if c[0] == "release"], [])
+
+    def test_interrupted_draft_is_completed_without_touching_present_assets(
+        self,
+    ) -> None:
+        self.assemble()
+        self.start({"draft": True, "assets": self.remote_assets()[:2]})
+        result = self.run_release(
+            "publish", str(self.dist), "binaries-v1", "abc", "o/r"
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        uploads = [c[-1] for c in self.calls() if c[:2] == ["release", "upload"]]
+        self.assertEqual(len(uploads), 4)
+        self.assertEqual(
+            [c[:2] for c in self.calls() if c[0] == "release"][-1], ["release", "edit"]
+        )
+
+    def test_draft_with_a_conflicting_asset_stays_a_draft(self) -> None:
+        self.assemble()
+        assets = self.remote_assets()
+        assets[0]["digest"] = "sha256:" + "1" * 64
+        self.start({"draft": True, "assets": assets})
+        result = self.run_release(
+            "publish", str(self.dist), "binaries-v1", "abc", "o/r"
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual([c for c in self.calls() if c[0] == "release"], [])
+
+
+if __name__ == "__main__":
+    unittest.main()

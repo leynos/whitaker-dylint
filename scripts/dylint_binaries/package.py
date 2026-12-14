@@ -1,0 +1,104 @@
+#!/usr/bin/env python3
+"""Package cargo-dylint and dylint-link as deterministic release archives.
+
+Usage: package.py TARGET VERSION TARGET_DIR OUT_DIR
+
+Writes, for each tool, `<tool>-<target>-v<VERSION>.tgz` (`.zip` for Windows targets) holding
+`<tool>-<target>-v<VERSION>/<binary>`, and a `<archive>.sha256` sidecar in `sha256sum` format
+(`<hex>  <name>`). The layout and names match the dependency archives Whitaker's installer already
+downloads. Archives are byte-for-byte deterministic: sorted members, zeroed owners and timestamps
+taken from SOURCE_DATE_EPOCH, and no gzip timestamp.
+"""
+
+from __future__ import annotations
+
+import gzip
+import hashlib
+import io
+import os
+import sys
+import tarfile
+import time
+import zipfile
+from pathlib import Path
+
+TOOLS = ("cargo-dylint", "dylint-link")
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def write_tgz(archive: Path, stem: str, binary: Path, epoch: int) -> None:
+    payload = binary.read_bytes()
+    raw = io.BytesIO()
+    with tarfile.open(fileobj=raw, mode="w", format=tarfile.GNU_FORMAT) as tar:
+        for name, mode, is_dir in (
+            (stem, 0o755, True),
+            (f"{stem}/{binary.name}", 0o755, False),
+        ):
+            info = tarfile.TarInfo(name)
+            info.mtime = epoch
+            info.mode = mode
+            info.uid = info.gid = 0
+            info.uname = info.gname = ""
+            if is_dir:
+                info.type = tarfile.DIRTYPE
+                tar.addfile(info)
+            else:
+                info.size = len(payload)
+                tar.addfile(info, io.BytesIO(payload))
+    with (
+        archive.open("wb") as handle,
+        gzip.GzipFile(
+            filename="", mode="wb", fileobj=handle, mtime=0, compresslevel=9
+        ) as gz,
+    ):
+        gz.write(raw.getvalue())
+
+
+def write_zip(archive: Path, stem: str, binary: Path, epoch: int) -> None:
+    # ZIP cannot store times before 1980; SOURCE_DATE_EPOCH is far later, but clamp anyway.
+    stamp = max(epoch, 315532800)
+    date_time = time.gmtime(stamp)[:6]
+    info = zipfile.ZipInfo(f"{stem}/{binary.name}", date_time=date_time)
+    info.compress_type = zipfile.ZIP_DEFLATED
+    info.external_attr = 0o755 << 16
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr(info, binary.read_bytes(), compresslevel=9)
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) != 5:
+        print(__doc__, file=sys.stderr)
+        return 2
+    target, version, target_dir, out_dir = (
+        argv[1],
+        argv[2],
+        Path(argv[3]),
+        Path(argv[4]),
+    )
+    epoch = int(os.environ["SOURCE_DATE_EPOCH"])
+    windows = "windows" in target
+    out_dir.mkdir(parents=True, exist_ok=True)
+    for tool in TOOLS:
+        stem = f"{tool}-{target}-v{version}"
+        binary = target_dir / target / "release" / (tool + (".exe" if windows else ""))
+        if not binary.is_file():
+            print(f"package.py: missing {binary}", file=sys.stderr)
+            return 1
+        archive = out_dir / f"{stem}.{'zip' if windows else 'tgz'}"
+        (write_zip if windows else write_tgz)(archive, stem, binary, epoch)
+        (out_dir / f"{archive.name}.sha256").write_text(
+            f"{sha256_file(archive)}  {archive.name}\n", encoding="utf-8"
+        )
+        print(f"{archive.name} {sha256_file(archive)}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
