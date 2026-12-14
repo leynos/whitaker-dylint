@@ -178,17 +178,35 @@ const ARCHITECTURES: &[&str] = &[
     "xtensa",
 ];
 
+pub fn parse_channel_as_nightly(channel: &str) -> Option<[u32; 3]> {
+    channel.strip_prefix("nightly-").and_then(parse_date)
+}
+
+fn parse_date(date_str: &str) -> Option<[u32; 3]> {
+    date_str
+        .split('-')
+        .map(str::parse::<u32>)
+        .map(Result::ok)
+        .collect::<Option<Vec<_>>>()
+        .map(<[u32; 3]>::try_from)
+        .and_then(Result::ok)
+}
+
 #[allow(clippy::unwrap_used)]
 #[cfg(test)]
 mod tests {
     use super::{ARCHITECTURES, Command, is_rustc, parse_active_toolchain};
-    use assert_cmd::prelude::*;
+    use assert_cmd::output::OutputOkExt;
 
     #[test]
     fn rustc_is_rustc() {
         assert!(is_rustc("rustc"));
     }
 
+    #[cfg_attr(
+        dylint_lib = "unreadable_cooked_string_literal",
+        allow(unreadable_cooked_string_literal)
+    )]
     #[test]
     fn test_parse_active_toolchain() {
         let outputs = [

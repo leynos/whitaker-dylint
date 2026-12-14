@@ -9,10 +9,10 @@ use dylint_internal::{
 };
 use std::{env::args, fs::read_to_string, path::PathBuf, process::Command};
 
-#[cfg(target_os = "windows")]
+#[cfg(windows)]
 use windows::{default_linker, needs_lld_link_flavor, output_path};
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(not(windows))]
 use not_windows::{default_linker, output_path};
 
 fn main() -> Result<()> {
@@ -29,33 +29,23 @@ fn main() -> Result<()> {
     // ahead of the linker arguments. Inject the flag here so that
     // `linker = "rust-lld"` in Cargo's configuration file works without further
     // setup.
-    #[cfg(target_os = "windows")]
+    #[cfg(windows)]
     if needs_lld_link_flavor(&linker) {
         command.args(["-flavor", "link"]);
     }
     command.args(&args[1..]).success()?;
 
-    // smoelius: `DYLINT_BUILDING_LIBRARIES` means that Dylint is building libraries and will handle
-    // the call to `copy_library`. `DYLINT_LINK_ENABLE_COPY_LIBRARY` means that `dylint-link` should
-    // call `copy_library`, even if the `__copy_library_disabled_by_default` feature is enabled. The
-    // latter environment variable trumps the former. That is, if `DYLINT_LINK_ENABLE_COPY_LIBRARY`
-    // is enabled, `dylint-link` proceeds to determine whether `copy_library` should be called, even
-    // if `DYLINT_BUILDING_LIBRARIES` is enabled.
-    if (!env::enabled(env::DYLINT_BUILDING_LIBRARIES)
+    // smoelius: `DYLINT_LINK_ENABLE_COPY_LIBRARY` means that `dylint-link` should call
+    // `copy_library`, even if the `__copy_library_disabled_by_default` feature is enabled.
+    if (!cfg!(feature = "__copy_library_disabled_by_default")
         || env::enabled(env::DYLINT_LINK_ENABLE_COPY_LIBRARY))
         && let Some(plain_path) = output_path(args.iter())?
         && let Some(lib_name) = parse_plain_path(&plain_path)
-        && let cargo_pkg_name = env::var(env::CARGO_PKG_NAME)?
-        && lib_name == cargo_pkg_name.replace('-', "_")
+        && let cargo_crate_name = env::var(env::CARGO_CRATE_NAME)?
+        && lib_name == cargo_crate_name
         && let rustup_toolchain = env::var(env::RUSTUP_TOOLCHAIN)?
     {
-        if !cfg!(feature = "__copy_library_disabled_by_default")
-            || env::enabled(env::DYLINT_LINK_ENABLE_COPY_LIBRARY)
-        {
-            copy_library(&plain_path, &lib_name, &rustup_toolchain)?;
-        } else {
-            warn("`copy_library` is disabled; enable with DYLINT_LINK_ENABLE_COPY_LIBRARY=1");
-        }
+        copy_library(&plain_path, &lib_name, &rustup_toolchain)?;
     }
 
     Ok(())
@@ -88,11 +78,12 @@ fn linker() -> Result<PathBuf> {
     }
 }
 
+#[cfg(any())]
 fn warn(msg: &str) {
     eprintln!("{}: {msg}", env!("CARGO_PKG_NAME"));
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(windows)]
 mod windows {
     use anyhow::{Result, anyhow, ensure};
     use dylint_internal::{env, rustup::parse_toolchain};
@@ -174,7 +165,7 @@ mod windows {
     }
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(not(windows))]
 mod not_windows {
     #![allow(clippy::unnecessary_wraps)]
 
@@ -206,7 +197,7 @@ mod not_windows {
 #[cfg(test)]
 mod tests {
     use super::env;
-    use assert_cmd::prelude::*;
+    use assert_cmd::assert::OutputAssertExt;
     use dylint_internal::{CommandExt, packaging::isolate};
     use predicates::prelude::*;
     use std::fs::{create_dir, write};
@@ -216,7 +207,6 @@ mod tests {
         not(all(target_arch = "x86_64", target_os = "linux")),
         ignore = "x64_64-linux only"
     )]
-    #[cfg_attr(dylint_lib = "general", allow(non_thread_safe_call_in_test))]
     #[test]
     fn global_config() {
         let cargo_home = tempdir().unwrap();

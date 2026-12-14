@@ -19,7 +19,7 @@ use crate::opts;
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use cargo_metadata::{Metadata, MetadataCommand};
 use cargo_util_schemas::manifest::TomlDetailedDependency;
-use dylint_internal::{CommandExt, home::cargo_home, packaging::isolate};
+use dylint_internal::{CommandExt, cargo, home::cargo_home, packaging::isolate};
 use semver::Version;
 use serde::Serialize;
 use std::{
@@ -34,6 +34,8 @@ use url::Url;
 
 mod util;
 use util::{CanonicalUrl, short_hash};
+
+const PKG_DIR_SCHEMA_VERSION: u8 = 0;
 
 struct NamedTempDir(PathBuf);
 
@@ -74,6 +76,46 @@ impl PackageId {
     pub fn name(&self) -> &str {
         &self.name
     }
+}
+
+pub fn pkg_dir(
+    name: &str,
+    version: &Version,
+    toolchain: &str,
+    root: impl AsRef<Path>,
+    git: Option<&str>,
+) -> Result<String> {
+    let root = root.as_ref();
+    let root = dunce::canonicalize(root)
+        .with_context(|| format!("Could not canonicalize `{}`", root.display()))?;
+    let (url, revision, path) = if let Some(url) = git {
+        let url = Url::parse(url)?;
+        let url = CanonicalUrl::new(&url)?;
+        let repository = git2::Repository::discover(&root)?;
+        let workdir = repository
+            .workdir()
+            .ok_or_else(|| anyhow!("Could not find Git working directory"))?;
+        let workdir = dunce::canonicalize(workdir)
+            .with_context(|| format!("Could not canonicalize `{}`", workdir.display()))?;
+        let relative_path = root.strip_prefix(workdir)?;
+        let relative_path = relative_path.to_path_buf();
+        let head = repository.head()?;
+        let commit = head.peel_to_commit()?;
+        let revision = commit.id().to_string();
+        (Some(url), Some(revision), relative_path)
+    } else {
+        (None, None, root)
+    };
+    let hash = short_hash(&(
+        PKG_DIR_SCHEMA_VERSION,
+        name,
+        version,
+        toolchain,
+        url,
+        revision,
+        path,
+    ));
+    Ok(format!("{name}-{hash}"))
 }
 
 pub fn dependency_source_id_and_root(
@@ -203,7 +245,7 @@ fn create_dummy_dependency() -> Result<TempDir> {
         .tempdir()
         .with_context(|| "Could not create temporary directory")?;
 
-    dylint_internal::cargo::init("dummy dependency")
+    cargo::init("dummy dependency")
         .quiet(true)
         .stable(true)
         .build()
@@ -294,8 +336,8 @@ fn cargo_fetch(path: &Path) -> Result<std::process::Output> {
     // But the command should still be executed.
     // smoelius: Since stdout and stderr are captured, there is no need to use `.quiet(true)`.
     // smoelius: We still want to hide the "Fetching ..." message, though.
-    dylint_internal::cargo::fetch("dummy package")
-        .quiet(dylint_internal::cargo::Quiet::MESSAGE)
+    cargo::fetch("dummy package")
+        .quiet(cargo::Quiet::MESSAGE)
         .stable(true)
         .build()
         .args([
@@ -309,7 +351,7 @@ fn cargo_fetch(path: &Path) -> Result<std::process::Output> {
 
 fn cargo_metadata(path: &Path) -> Result<Metadata> {
     MetadataCommand::new()
-        .cargo_path(dylint_internal::cargo::stable_cargo_path())
+        .cargo_path(cargo::stable_cargo_path())
         .current_dir(path)
         .exec()
         .map_err(Into::into)
@@ -403,5 +445,49 @@ fn dummy_dependency_free_suffix(dep_name: &str, s: &str) -> String {
         lines.skip(n - i).collect()
     } else {
         s.to_owned()
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn local_pkg_dir_depends_version_toolchain_and_path_but_not_contents() {
+        let first = tempdir().unwrap();
+        let second = tempdir().unwrap();
+        let version_010 = Version::new(0, 1, 0);
+        let version_020 = Version::new(0, 2, 0);
+        let dir = pkg_dir("library", &version_010, "toolchain-a", &first, None).unwrap();
+        assert!(dir.starts_with("library-"));
+        assert_ne!(
+            dir,
+            pkg_dir("library", &version_020, "toolchain-a", &first, None).unwrap()
+        );
+        assert_ne!(
+            dir,
+            pkg_dir("library", &version_010, "toolchain-b", &first, None).unwrap()
+        );
+        assert_ne!(
+            dir,
+            pkg_dir("library", &version_010, "toolchain-a", &second, None).unwrap()
+        );
+
+        write(first.path().join("source"), "changed source").unwrap();
+        assert_eq!(
+            dir,
+            pkg_dir("library", &version_010, "toolchain-a", &first, None).unwrap()
+        );
+
+        #[cfg(unix)]
+        {
+            let alias = second.path().join("alias");
+            std::os::unix::fs::symlink(&first, &alias).unwrap();
+            assert_eq!(
+                dir,
+                pkg_dir("library", &version_010, "toolchain-a", &alias, None).unwrap()
+            );
+        }
     }
 }

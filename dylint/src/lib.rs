@@ -7,11 +7,11 @@
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use cargo_metadata::{Metadata, MetadataCommand};
 use dylint_internal::{
-    CommandExt, driver as dylint_driver, env, parse_path_with_toolchain,
+    CommandExt, cargo, driver as dylint_driver, env, parse_path_with_toolchain,
     rustup::SanitizeEnvironment,
 };
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     env::{consts, current_dir},
     ffi::OsStr,
     fs::{OpenOptions, read},
@@ -36,6 +36,14 @@ use name_toolchain_map::{LazyToolchainMap, MaybeLibrary};
 
 #[cfg(__library_packages)]
 pub(crate) mod library_packages;
+#[cfg(__library_packages)]
+use library_packages::dylint_metadata;
+#[cfg(__library_packages)]
+#[doc(hidden)]
+pub use library_packages::{
+    library_package_target_directory as __library_package_target_directory,
+    library_package_target_directory_inner as __library_package_target_directory_inner,
+};
 
 pub mod opts;
 
@@ -60,6 +68,8 @@ pub fn run(opts: &opts::Dylint) -> Result<()> {
             opts::Operation::Check(_) | opts::Operation::List(_)
         ) {
             let lib_sel = opts.library_selection_mut();
+
+            migrate_deprecated_paths(lib_sel)?;
 
             // smoelius: Use of `--git` or `--path` implies `--all`.
             //
@@ -124,6 +134,23 @@ pub fn run(opts: &opts::Dylint) -> Result<()> {
             package_options::upgrade_package(&opts, upgrade_opts)
         }
     }
+}
+
+#[allow(deprecated)]
+fn migrate_deprecated_paths(lib_sel: &mut opts::LibrarySelection) -> Result<()> {
+    let mut paths = lib_sel.paths.split_off(0).into_iter();
+
+    let paths_first = paths.next();
+
+    if (lib_sel.path.is_some() && paths_first.is_some()) || paths.next().is_some() {
+        bail!("At most one library package can be named with `--path`");
+    }
+
+    if lib_sel.path.is_none() {
+        lib_sel.path = paths_first;
+    }
+
+    Ok(())
 }
 
 fn run_with_name_toolchain_map(
@@ -220,6 +247,8 @@ fn resolve(opts: &opts::Dylint, name_toolchain_map: &NameToolchainMap) -> Result
 
         for other in name_toolchain_map.values() {
             for (toolchain, maybe_libraries) in other {
+                detect_collisions(maybe_libraries)?;
+
                 let paths = maybe_libraries
                     .iter()
                     .map(|maybe_library| maybe_library.build(opts))
@@ -246,6 +275,21 @@ fn resolve(opts: &opts::Dylint, name_toolchain_map: &NameToolchainMap) -> Result
     }
 
     Ok(toolchain_map)
+}
+
+fn detect_collisions<'a>(
+    maybe_libraries: impl IntoIterator<Item = &'a MaybeLibrary>,
+) -> Result<()> {
+    let mut paths = BTreeSet::new();
+    for maybe_library in maybe_libraries {
+        let path = maybe_library.path();
+        ensure!(
+            paths.insert(path.clone()),
+            "Multiple libraries would use the same output path `{}`",
+            path.display()
+        );
+    }
+    Ok(())
 }
 
 pub fn name_as_lib(
@@ -300,7 +344,7 @@ where
 }
 
 fn name_as_path(name: &str, as_path_only: bool) -> Result<Option<(String, PathBuf)>> {
-    if let Ok(path) = PathBuf::from(name).canonicalize() {
+    if let Ok(path) = dunce::canonicalize(name) {
         if let Some((_, toolchain)) = parse_path_with_toolchain(&path) {
             return Ok(Some((toolchain, path)));
         }
@@ -348,16 +392,17 @@ fn check_or_fix(
         #[cfg(not(__library_packages))]
         let dylint_metadata = None;
         #[cfg(__library_packages)]
-        let dylint_metadata = library_packages::dylint_metadata(opts)?;
+        let dylint_metadata = dylint_metadata(opts)?;
         let dylint_metadata_str = dylint_metadata
-            .map(|object: &Object| serde_json::Value::from(object.clone()))
-            .unwrap_or_default()
+            .map_or(serde_json::Value::Null, |object: &Object| {
+                serde_json::Value::from(object.clone())
+            })
             .to_string();
         let description = format!("with toolchain `{toolchain}`");
         let mut command = if check_opts.fix {
-            dylint_internal::cargo::fix(&description)
+            cargo::fix(&description)
         } else {
-            dylint_internal::cargo::check(&description)
+            cargo::check(&description)
         }
         .build();
         let mut args = vec!["--target-dir", &target_dir_str];
@@ -482,17 +527,19 @@ fn list_lints(opts: &opts::Dylint, resolved: &ToolchainMap) -> Result<()> {
 
 fn display_location(path: &Path) -> Result<String> {
     let current_dir = current_dir().with_context(|| "Could not get current directory")?;
+    let current_dir_canonicalized = current_dir
+        .canonicalize()
+        .with_context(|| format!("Could not canonicalize `{}`", current_dir.display()))?;
     let Ok(path_buf) = path.canonicalize() else {
         return Ok("<unbuilt>".to_owned());
     };
     let parent = path_buf
         .parent()
         .ok_or_else(|| anyhow!("Could not get parent directory"))?;
-    Ok(parent
-        .strip_prefix(&current_dir)
-        .unwrap_or(parent)
-        .to_string_lossy()
-        .to_string())
+    let location = parent
+        .strip_prefix(&current_dir_canonicalized)
+        .unwrap_or(parent);
+    Ok(dunce::simplified(location).to_string_lossy().to_string())
 }
 
 fn clippy_disable_docs_links() -> Result<String> {
@@ -543,12 +590,58 @@ fn metadata_from_library_selection(opts: &opts::Dylint) -> Result<Metadata> {
 #[cfg(all(test, __library_packages))]
 mod tests {
     use super::*;
+    use crate::library_packages::from_opts;
     use std::sync::Mutex;
 
-    // smoelius: With the upgrade to nightly-2023-03-10, I started running into this:
-    // https://github.com/rust-lang/rustup/issues/988
-    // The easiest solution is to just run the tests sequentially.
-    static MUTEX: Mutex<()> = Mutex::new(());
+    #[cfg_attr(dylint_lib = "general", allow(non_local_effect_before_unhandled_error))]
+    #[test]
+    #[allow(deprecated)]
+    fn deprecated_paths_are_migrated() {
+        let mut lib_sel = opts::LibrarySelection {
+            paths: vec![String::from("library")],
+            ..Default::default()
+        };
+
+        migrate_deprecated_paths(&mut lib_sel).unwrap();
+
+        assert_eq!(Some("library"), lib_sel.path.as_deref());
+        assert_eq!(&[] as &[String], lib_sel.paths);
+    }
+
+    #[cfg_attr(dylint_lib = "general", allow(non_local_effect_before_unhandled_error))]
+    #[test]
+    #[allow(deprecated)]
+    fn multiple_deprecated_paths_are_rejected() {
+        let mut lib_sel = opts::LibrarySelection {
+            paths: vec![String::from("first"), String::from("second")],
+            ..Default::default()
+        };
+
+        let error = migrate_deprecated_paths(&mut lib_sel).unwrap_err();
+
+        assert_eq!(
+            "At most one library package can be named with `--path`",
+            error.to_string()
+        );
+    }
+
+    #[cfg_attr(dylint_lib = "general", allow(non_local_effect_before_unhandled_error))]
+    #[test]
+    #[allow(deprecated)]
+    fn path_and_deprecated_path_are_rejected() {
+        let mut lib_sel = opts::LibrarySelection {
+            path: Some(String::from("path")),
+            paths: vec![String::from("paths")],
+            ..Default::default()
+        };
+
+        let error = migrate_deprecated_paths(&mut lib_sel).unwrap_err();
+
+        assert_eq!(
+            "At most one library package can be named with `--path`",
+            error.to_string()
+        );
+    }
 
     static OPTS: LazyLock<opts::Dylint> = LazyLock::new(|| opts::Dylint {
         operation: opts::Operation::Check(opts::Check {
@@ -563,7 +656,6 @@ mod tests {
 
     /// Verify that `from_opts` honors deprecated `pattern` both alone and alongside `patterns`. The
     /// two patterns select different libraries so that ignoring either field causes a failure.
-    #[cfg_attr(dylint_lib = "general", allow(non_thread_safe_call_in_test))]
     #[test]
     #[allow(deprecated)]
     fn from_opts_includes_deprecated_pattern() {
@@ -573,12 +665,12 @@ mod tests {
 
             let mut opts = OPTS.clone();
             let lib_sel = opts.library_selection_mut();
-            lib_sel.paths =
-                vec![concat!(env!("CARGO_MANIFEST_DIR"), "/../examples/general").to_owned()];
+            lib_sel.path =
+                Some(concat!(env!("CARGO_MANIFEST_DIR"), "/../examples/general").to_owned());
             lib_sel.pattern = Some(String::from("abs_home_path"));
             lib_sel.patterns = patterns.clone();
 
-            let packages = library_packages::from_opts(&opts).unwrap();
+            let packages = from_opts(&opts).unwrap();
             let mut actual = packages
                 .iter()
                 .map(|package| package.lib_name.as_str())
@@ -588,6 +680,11 @@ mod tests {
             assert_eq!(expected, actual);
         }
     }
+
+    // smoelius: With the upgrade to nightly-2023-03-10, I started running into this:
+    // https://github.com/rust-lang/rustup/issues/988
+    // The easiest solution is to just run the tests sequentially.
+    static MUTEX: Mutex<()> = Mutex::new(());
 
     #[cfg_attr(dylint_lib = "general", allow(non_thread_safe_call_in_test))]
     #[test]

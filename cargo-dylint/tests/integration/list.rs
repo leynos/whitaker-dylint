@@ -3,79 +3,127 @@
 // #![cfg(not(coverage))]
 
 use anyhow::{Context, Result};
-use assert_cmd::cargo::cargo_bin_cmd;
+use assert_cmd::{
+    assert::OutputAssertExt,
+    cargo::{cargo_bin, cargo_bin_cmd},
+};
 use dylint_internal::{
-    CommandExt,
+    CommandExt, cargo,
     clippy_utils::{set_clippy_utils_dependency_revision, set_toolchain_channel},
-    env,
-    link::{debug_path_with_active_toolchain, debug_path_with_toolchain},
+    env, library_filename_with_toolchain, library_path_with_toolchain,
+    link::debug_path_with_active_toolchain,
     msrv,
     rustup::{SanitizeEnvironment, active_toolchain},
-    testing::new_template,
+    testing::{new_filled_in_template, new_template},
 };
 use predicates::prelude::*;
 use std::{
-    env::join_paths,
+    ffi::OsStr,
+    fmt::Write as _,
+    fs::OpenOptions,
+    io::Write,
     path::{Path, PathBuf},
 };
-use tempfile::tempdir;
+use tempfile::{tempdir, tempdir_in};
+
+#[test]
+fn metadata_and_lib_path_are_deduplicated() {
+    let library_dir = tempdir().unwrap();
+    let manifest_dir = tempdir().unwrap();
+    #[cfg(unix)]
+    let target_dir = tempdir().unwrap();
+
+    new_template(library_dir.path()).unwrap();
+    let toolchain = active_toolchain(library_dir.path()).unwrap();
+
+    cargo::init("package `metadata_and_lib_path_test`")
+        .build()
+        .current_dir(&manifest_dir)
+        .args(["--name", "metadata_and_lib_path_test"])
+        .success()
+        .unwrap();
+
+    let library_dir_path = dunce::canonicalize(&library_dir).unwrap();
+    append_workspace_metadata(manifest_dir.path(), [library_dir_path.as_path()]).unwrap();
+
+    // On Unix, the symlink makes canonicalization change the library path. Windows symlinks or
+    // junctions can cause the same mismatch. This test does not create an alias on Windows,
+    // where symlink creation can require additional privileges. The Windows case checks
+    // deduplication without exercising alias resolution.
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&target_dir, manifest_dir.path().join("target")).unwrap();
+
+    cargo_bin_cmd!("cargo-dylint")
+        .current_dir(&manifest_dir)
+        .args(["dylint", "list", "--all"])
+        .assert()
+        .success();
+
+    let library_metadata = cargo::metadata(&library_dir_path).unwrap();
+    let package = library_metadata.root_package().unwrap();
+    let target_directory = dylint::__library_package_target_directory(
+        &cargo::metadata(manifest_dir.path()).unwrap(),
+        package,
+        &toolchain,
+        &library_dir_path,
+        None,
+    )
+    .unwrap();
+    let library_path =
+        library_path_with_toolchain(&target_directory, "release", "fill_me_in", &toolchain);
+
+    cargo_bin_cmd!("cargo-dylint")
+        .current_dir(&manifest_dir)
+        .args(["dylint", "list", "--all", "--no-build", "--lib-path"])
+        .arg(&library_path)
+        .assert()
+        .success()
+        // One occurrence in the library heading and one in its lint listing.
+        .stdout(predicate::str::contains("fill_me_in").count(2));
+}
 
 #[test]
 fn one_name_multiple_toolchains() {
-    let tempdir = tempdir().unwrap();
+    let root = tempdir().unwrap();
 
-    new_template(tempdir.path()).unwrap();
+    let tempdirs = (tempdir_in(&root).unwrap(), tempdir_in(&root).unwrap());
+
+    new_template(tempdirs.0.path()).unwrap();
+    new_template(tempdirs.1.path()).unwrap();
 
     patch_dylint_template(
-        tempdir.path(),
+        tempdirs.0.path(),
         msrv::MSRV_CHANNEL,
         msrv::MSRV_CLIPPY_UTILS_REV,
     )
     .unwrap();
-    let msrv_toolchain = active_toolchain(tempdir.path()).unwrap();
-    dylint_internal::cargo::build(&format!(
-        "dylint-template with channel `{}`",
-        msrv::MSRV_CHANNEL
-    ))
-    .build()
-    .sanitize_environment()
-    .env(env::DYLINT_BUILDING_LIBRARIES, "1")
-    .current_dir(&tempdir)
-    .success()
-    .unwrap();
-    let _: PathBuf =
-        debug_path_with_toolchain(tempdir.path(), "fill_me_in", &msrv_toolchain).unwrap();
+    let msrv_toolchain = active_toolchain(tempdirs.0.path()).unwrap();
 
     patch_dylint_template(
-        tempdir.path(),
+        tempdirs.1.path(),
         msrv::MSRV_PLUS_1_CHANNEL,
         msrv::MSRV_PLUS_1_CLIPPY_UTILS_REV,
     )
     .unwrap();
-    let msrv_plus_1_toolchain = active_toolchain(tempdir.path()).unwrap();
-    dylint_internal::cargo::build(&format!(
-        "dylint-template with channel `{}`",
-        msrv::MSRV_PLUS_1_CHANNEL
-    ))
-    .build()
-    .sanitize_environment()
-    .env(env::DYLINT_BUILDING_LIBRARIES, "1")
-    .current_dir(&tempdir)
-    .success()
-    .unwrap();
-    let _: PathBuf =
-        debug_path_with_toolchain(tempdir.path(), "fill_me_in", &msrv_plus_1_toolchain).unwrap();
+    let msrv_plus_1_toolchain = active_toolchain(tempdirs.1.path()).unwrap();
 
     cargo_bin_cmd!("cargo-dylint")
         // smoelius: A toolchain can fail when it shares a target directory with another toolchain.
         // Setting `CARGO_INCREMENTAL` to 0 avoids this problem, but it is a band-aid. I need to
         // investigate ways of determining the toolchain used to produce a target directory.
-        .env(env::CARGO_INCREMENTAL, "0")
-        .env(
-            env::DYLINT_LIBRARY_PATH,
-            target_debug(tempdir.path()).unwrap(),
-        )
-        .args(["dylint", "list", "--all", "--no-metadata"])
+        // smoelius: This test used to put both libraries in the same target directory and set
+        // `DYLINT_LIBRARY_PATH` to that target directory. However, the test no longer works that
+        // way.
+        // .env(env::CARGO_INCREMENTAL, "0")
+        // .env(
+        //     env::DYLINT_LIBRARY_PATH,
+        //     target_debug(tempdir.path()).unwrap(),
+        // )
+        .args([
+            "dylint",
+            "list",
+            &format!("--path={}/*", root.path().display()),
+        ])
         .assert()
         .success()
         .stdout(
@@ -83,6 +131,8 @@ fn one_name_multiple_toolchains() {
                 predicate::str::contains(format!("fill_me_in@{msrv_plus_1_toolchain}")),
             ),
         );
+
+    drop(root);
 }
 
 fn patch_dylint_template(path: &Path, channel: &str, clippy_utils_rev: &str) -> Result<()> {
@@ -91,7 +141,6 @@ fn patch_dylint_template(path: &Path, channel: &str, clippy_utils_rev: &str) -> 
     Ok(())
 }
 
-// smoelius: This test will have to go away once `DYLINT_LIBRARY_PATH` is removed.
 #[test]
 fn one_name_multiple_paths() {
     let tempdirs = (tempdir().unwrap(), tempdir().unwrap());
@@ -99,33 +148,33 @@ fn one_name_multiple_paths() {
     new_template(tempdirs.0.path()).unwrap();
     new_template(tempdirs.1.path()).unwrap();
 
-    dylint_internal::cargo::build(&format!("dylint-template in {:?}", tempdirs.0.path()))
+    cargo::build(&format!("dylint-template in {:?}", tempdirs.0.path()))
         .build()
         .sanitize_environment()
-        .env(env::DYLINT_BUILDING_LIBRARIES, "1")
         .current_dir(&tempdirs.0)
         .success()
         .unwrap();
-    dylint_internal::cargo::build(&format!("dylint-template in {:?}", tempdirs.1.path()))
+    cargo::build(&format!("dylint-template in {:?}", tempdirs.1.path()))
         .build()
         .sanitize_environment()
-        .env(env::DYLINT_BUILDING_LIBRARIES, "1")
         .current_dir(&tempdirs.1)
         .success()
         .unwrap();
 
-    let _: PathBuf = debug_path_with_active_toolchain(tempdirs.0.path(), "fill_me_in").unwrap();
-    let _: PathBuf = debug_path_with_active_toolchain(tempdirs.1.path(), "fill_me_in").unwrap();
-
-    let paths = join_paths([
-        &target_debug(tempdirs.0.path()).unwrap(),
-        &target_debug(tempdirs.1.path()).unwrap(),
-    ])
-    .unwrap();
+    let lib_path_0: PathBuf =
+        debug_path_with_active_toolchain(tempdirs.0.path(), "fill_me_in").unwrap();
+    let lib_path_1: PathBuf =
+        debug_path_with_active_toolchain(tempdirs.1.path(), "fill_me_in").unwrap();
 
     cargo_bin_cmd!("cargo-dylint")
-        .envs([(env::DYLINT_LIBRARY_PATH, paths)])
-        .args(["dylint", "list", "--all", "--no-metadata"])
+        .args([
+            "dylint",
+            "list",
+            "--lib-path",
+            &lib_path_0.to_string_lossy(),
+            "--lib-path",
+            &lib_path_1.to_string_lossy(),
+        ])
         .assert()
         .success()
         .stdout(
@@ -140,36 +189,9 @@ fn one_name_multiple_paths() {
         );
 }
 
-// smoelius: Once `DYLINT_LIBRARY_PATH` is removed, this test will need to be adjusted.
-// Specifically, the checks for `fill_me_in` will need to go away.
 #[test]
 fn opts_library_package() {
-    let tempdir = tempdir().unwrap();
-
-    new_template(tempdir.path()).unwrap();
-
-    dylint_internal::cargo::build(&format!("dylint-template in {:?}", tempdir.path()))
-        .build()
-        .sanitize_environment()
-        .env(env::DYLINT_BUILDING_LIBRARIES, "1")
-        .current_dir(&tempdir)
-        .success()
-        .unwrap();
-
-    let _: PathBuf = debug_path_with_active_toolchain(tempdir.path(), "fill_me_in").unwrap();
-
-    let paths = join_paths([&target_debug(tempdir.path()).unwrap()]).unwrap();
-
-    // smoelius: Sanity.
     cargo_bin_cmd!("cargo-dylint")
-        .envs([(env::DYLINT_LIBRARY_PATH, &paths)])
-        .args(["dylint", "list", "--all", "--no-metadata"])
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("fill_me_in"));
-
-    cargo_bin_cmd!("cargo-dylint")
-        .envs([(env::DYLINT_LIBRARY_PATH, paths)])
         .args([
             "dylint",
             "list",
@@ -178,53 +200,167 @@ fn opts_library_package() {
         ])
         .assert()
         .success()
+        .stdout(predicate::str::contains("crate_wide_allow"));
+}
+
+#[test]
+fn opts_library_package_with_wildcard() {
+    cargo_bin_cmd!("cargo-dylint")
+        .args(["dylint", "list", "--path=../examples/testing/*"])
+        .assert()
+        .success()
         .stdout(
-            predicate::str::contains("fill_me_in")
-                .not()
-                .and(predicate::str::contains("crate_wide_allow")),
+            predicate::str::contains("clippy::absolute_paths")
+                .and(predicate::str::contains("straggler")),
         );
 }
 
-// smoelius: Once `DYLINT_LIBRARY_PATH` is removed, this test will need to go away or be adjusted.
-// Re that latter, it might make sense to convert this test to one that uses `--path`.
+#[test]
+fn same_name_different_sources() {
+    let manifest_dir = tempdir().unwrap();
+
+    std::process::Command::new("cargo")
+        .current_dir(&manifest_dir)
+        .args([
+            "init",
+            "--name",
+            manifest_dir
+                .path()
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .trim_start_matches('.'),
+        ])
+        .assert()
+        .success();
+
+    let tempdirs = (tempdir().unwrap(), tempdir().unwrap());
+
+    new_template(tempdirs.0.path()).unwrap();
+    new_template(tempdirs.1.path()).unwrap();
+
+    append_workspace_metadata(manifest_dir.path(), [tempdirs.0.path(), tempdirs.1.path()]).unwrap();
+
+    // Source-specific directories allow both libraries with the same name to be listed.
+    let assert = cargo_bin_cmd!("cargo-dylint")
+        .current_dir(&manifest_dir)
+        .args(["dylint", "list", "--all"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("    fill_me_in    warn").count(2));
+
+    let stdout = std::str::from_utf8(&assert.get_output().stdout).unwrap();
+    let directories: Vec<_> = stdout
+        .lines()
+        .filter_map(|line| {
+            line.strip_prefix("fill_me_in (")
+                .and_then(|line| line.strip_suffix(')'))
+        })
+        .collect();
+    assert_eq!(2, directories.len());
+    assert_ne!(directories[0], directories[1]);
+}
+
+#[cfg_attr(dylint_lib = "general", allow(non_thread_safe_call_in_test))]
 #[test]
 fn relative_path() {
-    let tempdir = tempdir().unwrap();
+    let tempdirs = (tempdir().unwrap(), tempdir().unwrap(), tempdir().unwrap());
 
-    new_template(tempdir.path()).unwrap();
+    new_template(tempdirs.0.path()).unwrap();
+    let path_buf =
+        new_filled_in_template(cargo_bin!("cargo-dylint"), tempdirs.1.path(), "filled_in").unwrap();
+    let lib_name = path_buf.file_name().and_then(OsStr::to_str).unwrap();
 
-    dylint_internal::cargo::build(&format!("dylint-template in {:?}", tempdir.path()))
-        .build()
-        .sanitize_environment()
-        .env(env::DYLINT_BUILDING_LIBRARIES, "1")
-        .current_dir(&tempdir)
-        .success()
-        .unwrap();
+    let toolchain = active_toolchain(tempdirs.0.path()).unwrap();
 
-    let _: PathBuf = debug_path_with_active_toolchain(tempdir.path(), "fill_me_in").unwrap();
+    let tempdir_name_0 = tempdirs.0.path().file_name().unwrap();
+    let tempdir_name_1 = tempdirs.1.path().file_name().unwrap();
 
-    for path in [
-        tempdir.path().join("target/../target/debug"),
-        tempdir.path().join("target/debug/../debug"),
-    ] {
-        let canonical_path = path.canonicalize().unwrap();
+    let lib_dir_0 = Path::new("..").join(tempdir_name_0);
+    let lib_dir_1 = Path::new("..").join(tempdir_name_1).join(lib_name);
 
-        assert_ne!(path, canonical_path);
+    std::process::Command::new("cargo")
+        .current_dir(&tempdirs.2)
+        .args([
+            "init",
+            "--name",
+            tempdirs
+                .2
+                .path()
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .trim_start_matches('.'),
+        ])
+        .assert()
+        .success();
 
-        // smoelius: On Windows, `tempdir.path()` must be canonicalized to ensure it has a path
-        // prefix. Otherwise, the call to `strip_prefix` could fail.
-        let relative_path = canonical_path
-            .strip_prefix(tempdir.path().canonicalize().unwrap())
-            .unwrap();
+    append_workspace_metadata(
+        tempdirs.2.path(),
+        [lib_dir_0.as_path(), lib_dir_1.as_path()],
+    )
+    .unwrap();
 
-        cargo_bin_cmd!("cargo-dylint")
-            .current_dir(&tempdir)
-            .envs([(env::DYLINT_LIBRARY_PATH, &path)])
-            .args(["dylint", "list"])
-            .assert()
-            .success()
-            .stdout(predicate::str::contains(relative_path.to_string_lossy()));
+    let assert = cargo_bin_cmd!("cargo-dylint")
+        .current_dir(&tempdirs.2)
+        .env_remove(env::DYLINT_LIBRARIES_DIR)
+        .args(["dylint", "list", "--all"])
+        .assert()
+        .success();
+
+    let stdout = std::str::from_utf8(&assert.get_output().stdout).unwrap();
+    for name in ["fill_me_in", lib_name] {
+        let prefix = format!("{name} (");
+        let location = stdout
+            .lines()
+            .find_map(|line| {
+                line.strip_prefix(&prefix)
+                    .and_then(|line| line.strip_suffix(')'))
+            })
+            .unwrap_or_else(|| panic!("Could not find location for `{name}` in {stdout}"));
+        let location = Path::new(location);
+        assert!(location.is_relative(), "{}", location.display());
+        let library_path = tempdirs
+            .2
+            .path()
+            .join(location)
+            .join(library_filename_with_toolchain(name, &toolchain));
+        assert!(library_path.is_file(), "{}", library_path.display());
     }
+}
+
+fn append_workspace_metadata<'a>(
+    manifest_dir: &Path,
+    lib_dirs: impl IntoIterator<Item = &'a Path>,
+) -> Result<()> {
+    let manifest = manifest_dir.join("Cargo.toml");
+    let mut file = OpenOptions::new()
+        .append(true)
+        .open(&manifest)
+        .with_context(|| format!("Could not open `{}`", manifest.to_string_lossy()))?;
+
+    writeln!(file, "{}", workspace_metadata(lib_dirs))
+        .with_context(|| format!("Could not write to `{}`", manifest.to_string_lossy()))?;
+
+    Ok(())
+}
+
+fn workspace_metadata<'a>(lib_dirs: impl IntoIterator<Item = &'a Path>) -> String {
+    let mut metadata = String::from(
+        r"
+[workspace.metadata.dylint]
+libraries = [
+",
+    );
+    for lib_dir in lib_dirs {
+        let path = toml::Value::String(lib_dir.to_string_lossy().into_owned());
+        writeln!(&mut metadata, "    {{ path = {path} }},").unwrap();
+    }
+    metadata.push_str(
+        r"]
+",
+    );
+    metadata
 }
 
 // smoelius: This test checks that if a library path is passed to `--path`, a "No library packages
@@ -235,10 +371,9 @@ fn list_by_path() {
 
     new_template(tempdir.path()).unwrap();
 
-    dylint_internal::cargo::build(&format!("dylint-template in {:?}", tempdir.path()))
+    cargo::build(&format!("dylint-template in {:?}", tempdir.path()))
         .build()
         .sanitize_environment()
-        .env(env::DYLINT_BUILDING_LIBRARIES, "1")
         .current_dir(&tempdir)
         .success()
         .unwrap();
@@ -256,9 +391,13 @@ fn list_by_path() {
 // smoelius: For the tests to pass on OSX, the paths have to be canonicalized, because `/var` is
 // symlinked to `/private/var`.
 fn target_debug(dir: &Path) -> Result<PathBuf> {
-    let metadata = dylint_internal::cargo::metadata(dir)?;
-    let debug_dir = metadata.target_directory.join("debug");
-    debug_dir
-        .canonicalize()
-        .with_context(|| format!("Could not canonicalize {debug_dir:?}"))
+    let target_directory = target_directory(dir)?;
+    let debug_dir = target_directory.join("debug");
+    dunce::canonicalize(&debug_dir)
+        .with_context(|| format!("Could not canonicalize `{}`", debug_dir.display()))
+}
+
+fn target_directory(dir: &Path) -> Result<PathBuf> {
+    let metadata = cargo::metadata(dir)?;
+    Ok(metadata.target_directory.into_std_path_buf())
 }

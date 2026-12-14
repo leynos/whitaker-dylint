@@ -1,18 +1,58 @@
 use assert_cmd::cargo::cargo_bin_cmd;
-use dylint_internal::{CommandExt, env, packaging::isolate};
+use dylint_internal::{CommandExt, cargo, env, packaging::isolate, testing::copy_dir};
 use predicates::prelude::*;
 use std::{
-    env::remove_var,
     fs::{OpenOptions, remove_file, write},
     io::Write,
+    path::Path,
 };
-use tempfile::tempdir;
+use tempfile::{tempdir, tempdir_in};
 
-#[ctor::ctor(unsafe)]
-fn initialize() {
-    unsafe {
-        remove_var(env::CARGO_TERM_COLOR);
-    }
+#[test]
+fn depinfo_dylint_libs() {
+    let temp_fixture = tempdir_in("../fixtures").unwrap();
+    copy_dir(Path::new("../fixtures/depinfo"), temp_fixture.path()).unwrap();
+
+    cargo_bin_cmd!("cargo-dylint")
+        .current_dir(&temp_fixture)
+        .args(["dylint", "--lib", "question_mark_in_expression"])
+        .assert()
+        .stderr(predicate::str::contains(
+            "\nwarning: using the `?` operator within an expression\n",
+        ));
+
+    cargo_bin_cmd!("cargo-dylint")
+        .current_dir(&temp_fixture)
+        .args(["dylint", "--lib", "try_io_result"])
+        .assert()
+        .stderr(predicate::str::contains(
+            "\nwarning: returning a `std::io::Result` could discard relevant context (e.g., files \
+             or paths involved)\n",
+        ));
+}
+
+#[test]
+fn depinfo_dylint_rustflags() {
+    let temp_fixture = tempdir_in("../fixtures").unwrap();
+    copy_dir(Path::new("../fixtures/depinfo"), temp_fixture.path()).unwrap();
+
+    cargo_bin_cmd!("cargo-dylint")
+        .current_dir(&temp_fixture)
+        .args(["dylint", "--lib", "question_mark_in_expression"])
+        .assert()
+        .stderr(predicate::str::contains(
+            "\nwarning: using the `?` operator within an expression\n",
+        ));
+
+    cargo_bin_cmd!("cargo-dylint")
+        .current_dir(&temp_fixture)
+        .env(env::DYLINT_RUSTFLAGS, "-D warnings")
+        .args(["dylint", "--lib", "question_mark_in_expression"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "\nerror: using the `?` operator within an expression\n",
+        ));
 }
 
 // `unnamed_constant` flags `9` when its `threshold` is 1, but not when its `threshold` is 100.
@@ -27,12 +67,12 @@ fn main() {
 ";
 
 /// Verify that creating, changing, and removing `dylint.toml` rerun lints only when necessary.
-#[cfg_attr(dylint_lib = "general", allow(non_thread_safe_call_in_test))]
+#[allow(clippy::too_many_lines)]
 #[test]
 fn depinfo_dylint_toml() {
     let tempdir = tempdir().unwrap();
 
-    dylint_internal::cargo::init("package `depinfo_dylint_toml_test`")
+    cargo::init("package `depinfo_dylint_toml_test`")
         .build()
         .current_dir(&tempdir)
         .args(["--name", "depinfo_dylint_toml_test"])
@@ -46,13 +86,20 @@ fn depinfo_dylint_toml() {
         .open(tempdir.path().join("Cargo.toml"))
         .unwrap();
 
+    let path_spec = toml::Value::String(
+        concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../examples/supplementary/unnamed_constant"
+        )
+        .to_owned(),
+    );
+
     write!(
         file,
-        r#"
+        r"
 [[workspace.metadata.dylint.libraries]]
-path = "{}/../examples/supplementary/unnamed_constant"
-"#,
-        env!("CARGO_MANIFEST_DIR").replace('\\', "\\\\")
+path = {path_spec}
+"
     )
     .unwrap();
 
@@ -80,7 +127,13 @@ path = "{}/../examples/supplementary/unnamed_constant"
 
     let dylint_toml = tempdir.path().join("dylint.toml");
 
-    write(&dylint_toml, "[unnamed_constant]\nthreshold = 100\n").unwrap();
+    write(
+        &dylint_toml,
+        r"[unnamed_constant]
+threshold = 100
+",
+    )
+    .unwrap();
 
     cargo_bin_cmd!("cargo-dylint")
         .current_dir(&tempdir)
@@ -102,7 +155,13 @@ path = "{}/../examples/supplementary/unnamed_constant"
                 .and(predicate::str::contains("Checking depinfo_dylint_toml_test").not()),
         );
 
-    write(&dylint_toml, "[unnamed_constant]\nthreshold = 1\n").unwrap();
+    write(
+        &dylint_toml,
+        r"[unnamed_constant]
+threshold = 1
+",
+    )
+    .unwrap();
 
     cargo_bin_cmd!("cargo-dylint")
         .current_dir(&tempdir)

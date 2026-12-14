@@ -2,6 +2,49 @@
 
 This file records user-facing changes to packages `cargo_dylint`, `dylint`, `dylint_driver`, `dylint-link`, `dylint_linting`, and `dylint_testing`. If a change to one of those packages is missing, please [open an issue](https://github.com/trailofbits/dylint/issues).
 
+## 6.6.0
+
+- FEATURE: Expand a leading `~` path component in `DYLINT_CLIPPY_REPO`, `DYLINT_HOME`, `DYLINT_LIBRARIES_DIR`, and each entry in `DYLINT_LIBRARY_PATH` (deprecated) ([1075d04](https://github.com/trailofbits/dylint/commit/1075d04593e7911f098448fcb9868fce02085669))
+- Dependency updates
+  - `home` removed
+
+## 6.5.0
+
+- FEATURE: Add an opt-in `DYLINT_LIBRARIES_DIR` override for sharing compiled lint libraries across projects and worktrees; by default, builds stay under Cargo's target directory ([#2179](https://github.com/trailofbits/dylint/pull/2179))&mdash;thanks [@dblock](https://github.com/dblock)
+- Use crate name rather than package name to match lint library paths ([ff2a4b7](https://github.com/trailofbits/dylint/commit/ff2a4b7d04e9b38c22db770b80ce9d927d077dd4))
+- FEATURE: Add an opt-in `DYLINT_HOME` that stores rustc drivers in `$DYLINT_HOME/drivers`; drivers remain in `~/.dylint_drivers` when it is unset, and `DYLINT_DRIVER_PATH` still takes precedence ([f290e25](https://github.com/trailofbits/dylint/commit/f290e2581f6f4a73d03aa62b01265744c5ee0343))&mdash;thanks [@dblock](https://github.com/dblock)
+- Deprecate `DYLINT_DRIVER_PATH` in favor of `DYLINT_HOME` ([5af95d3](https://github.com/trailofbits/dylint/commit/5af95d3295d5b612462e3df4000a0f1bf2d46a26))&mdash;thanks [@dblock](https://github.com/dblock)
+- Infer early diagnostic output type across nightlies ([a7c307f](https://github.com/trailofbits/dylint/commit/a7c307ff5d0efa930d0c653ff8258abfd16d86f7))
+- Copy lint libraries built through Dylint into the selected target directory ([ec76406](https://github.com/trailofbits/dylint/commit/ec76406427a7f20156bd9416092e95f2c59074d3))
+- FEATURE: Organize lint library target directories by package name, version, source identity, and toolchain; based on an earlier proposal in [#2180](https://github.com/trailofbits/dylint/pull/2180) by [@dblock](https://github.com/dblock) ([c6cbd3d](https://github.com/trailofbits/dylint/commit/c6cbd3d167a60f217f827dfd8516935f9b494a5a))
+- Always enable Cargo CLI support in `cargo-dylint`, including builds without default features ([62e5e51](https://github.com/trailofbits/dylint/commit/62e5e51e2661ac7fcf9109f4e4b6d42af3596e34))
+- Include a `rustc_lint::LateLintPass::check_expr` example in the library package template ([e028f6a](https://github.com/trailofbits/dylint/commit/e028f6aee786ab1bad2991e8effdac7f7c5323f7))
+- Dependency updates
+  - `cargo-util-schemas` upgraded to version 0.15
+  - `rewriter` upgraded to version 3
+  - `walkdir` upgraded to version 3
+  - `windows-sys` upgraded to version 0.101
+
+## 6.4.0
+
+- FEATURE: Provide prebuilt binaries for Windows (x86-64) ([a551885](https://github.com/trailofbits/dylint/commit/a551885129c49a1d410125b212b8ea1fa7586326))
+- Lock the Dylint drivers directory when installing drivers ([e83aa3e](https://github.com/trailofbits/dylint/commit/e83aa3e62e41ff6bed8657bbf77978d20e0e016e))
+- Fix README.md links ([1df4b6a](https://github.com/trailofbits/dylint/commit/1df4b6acf88a6b83aad47db4c618ba161582b663))
+- Reduce build script noise for nightly builds ([0b1a273](https://github.com/trailofbits/dylint/commit/0b1a273f626b265e1796985d57e0b05f266c6605))
+- Escape paths correctly in generated TOML and Rust source ([e3d5000](https://github.com/trailofbits/dylint/commit/e3d50006c603bbd6a118b054ceace2b90904ba19))
+- Display more human-readable canonicalized paths on Windows ([9df9cd9](https://github.com/trailofbits/dylint/commit/9df9cd999a5d2484856d36fb855fb6763fce4e63))
+- Fix a bug that could cause two paths to the same library to be considered distinct ([a929d53](https://github.com/trailofbits/dylint/commit/a929d539b169dfca710d8a4dc759f9fc8cabfa86))
+- Deprecate `LibrarySelection::paths` in favor of `path` ([b673ef0](https://github.com/trailofbits/dylint/commit/b673ef0fc49e46e1f11fedffa5acd95f1ed8096e))
+- Raise the minimum supported Rust version from 1.91 to 1.98 ([d135b02](https://github.com/trailofbits/dylint/commit/d135b028d1e4817a801f610280c7fea3df036e8e))
+- FEATURE: Allow glob patterns to be passed to `--path`; ensure library packages can be referenced through symlinks ([2862775](https://github.com/trailofbits/dylint/commit/286277585d21683d3336bd55ffe08de796823f1f))
+- Error when two different library packages would be built at the same location ([45c76cc](https://github.com/trailofbits/dylint/commit/45c76cc85f4b38bb910257c4e5010d2eb8c98930))
+- Deprecate `DYLINT_LIBRARY_PATH` ([22f1e78](https://github.com/trailofbits/dylint/commit/22f1e78df4e86fff7f984e360b40bfbb4a47d9c9))
+
+## 6.3.2
+
+- Invalidate lints when `DYLINT_RUSTFLAGS` changes ([c3c4467](https://github.com/trailofbits/dylint/commit/c3c4467b139a83ca5224cd8663785d58bcd038e1))&mdash;thanks [@jfarmer](https://github.com/jfarmer)
+- Correct [25c51a5](https://github.com/trailofbits/dylint/commit/25c51a55124a18a9aa2de673ade0a965ae640d78)'s error reporting improvements, as they were incomplete ([00aa20c](https://github.com/trailofbits/dylint/commit/00aa20cd6642b87a74d2792ddc4f56c3126d4c98) and [c384fa5](https://github.com/trailofbits/dylint/commit/c384fa56a579a666c57fac26c953ece790aaffb8))
+
 ## 6.3.1
 
 - Fix UI test flag detection when `RUSTC_WRAPPER` or `RUSTC_WORKSPACE_WRAPPER` is set in `dylint_testing` ([bca5466](https://github.com/trailofbits/dylint/commit/bca5466a3257da15cb5f7abc043ad9305fbb926b))&mdash;thanks [@dcastro](https://github.com/dcastro) for [reporting the bug](https://github.com/trailofbits/dylint/issues/1691#issuecomment-3095943106) and [@CookieHCl](https://github.com/CookieHCl) for [diagnosing it](https://github.com/trailofbits/dylint/issues/1696#issuecomment-6432129817)

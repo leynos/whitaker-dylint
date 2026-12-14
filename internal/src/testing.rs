@@ -1,9 +1,11 @@
 use crate::{CommandExt, rustup::SanitizeEnvironment};
 use anyhow::{Result, bail};
+use cargo_metadata::{Dependency, semver::Version};
 use std::{
     env::consts,
     fs, io,
     path::{Path, PathBuf},
+    process::Command,
     sync::LazyLock,
 };
 use tempfile::tempdir;
@@ -41,7 +43,7 @@ fn new_template_inner(path: &Path) -> Result<()> {
 // smoelius: `copy_dir` is based on:
 // https://github.com/rust-lang/rustup/blob/31a98d3e5ab8990af12d8023fa1dd7038ccc2205/src/utils/raw.rs#L234-L248
 // But the version here requires `dest` to exist.
-pub(crate) fn copy_dir(src: &Path, dest: &Path) -> io::Result<()> {
+pub fn copy_dir(src: &Path, dest: &Path) -> io::Result<()> {
     for entry in src.read_dir()? {
         let entry = entry?;
         let kind = entry.file_type()?;
@@ -55,6 +57,20 @@ pub(crate) fn copy_dir(src: &Path, dest: &Path) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+pub fn new_filled_in_template(cargo_dylint: &Path, path: &Path, name: &str) -> Result<PathBuf> {
+    let path_buf = path.join(name);
+
+    Command::new(cargo_dylint)
+        .args(["dylint", "new", &path_buf.to_string_lossy(), "--isolate"])
+        .success()?;
+
+    check_dylint_dependencies(&path_buf)?;
+
+    crate::packaging::use_local_dylint_linting(&path_buf)?;
+
+    Ok(path_buf)
 }
 
 /// Debug-builds `cargo-dylint` and returns a path to the resulting executable
@@ -81,6 +97,23 @@ pub fn cargo_dylint() -> Result<PathBuf> {
         .join(format!("cargo-dylint{}", consts::EXE_SUFFIX));
 
     Ok(cargo_dylint)
+}
+
+fn check_dylint_dependencies(dir: &Path) -> Result<()> {
+    let metadata = crate::cargo::metadata(dir)?;
+    for package in metadata.packages {
+        for Dependency { name: dep, req, .. } in &package.dependencies {
+            if dep.starts_with("dylint") {
+                if package.name.as_str() == "filled_in" {
+                    let version = Version::parse(env!("CARGO_PKG_VERSION")).unwrap();
+                    assert!(req.matches(&version));
+                } else {
+                    assert_eq!("^".to_owned() + env!("CARGO_PKG_VERSION"), req.to_string());
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
