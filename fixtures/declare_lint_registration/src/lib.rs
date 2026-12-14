@@ -1,7 +1,6 @@
-//! Smallest possible lint library: it exercises `declare_late_lint!`, whose
-//! expansion forwards the description to rustc's `declare_lint!`. It has no
-//! `clippy_utils` dependency, so it builds on any nightly with `rustc-dev`
-//! regardless of which Clippy revision the example lints pin.
+//! Smallest possible lint library: it exercises `declare_late_lint!`, whose expansion forwards the
+//! description to rustc's `declare_lint!`. It has no `clippy_utils` dependency, so it builds on any
+//! nightly with `rustc-dev` regardless of which Clippy revision the example lints pin.
 #![feature(rustc_private)]
 // Since nightly-2026-10-22, rustc's `declare_lint!` needs this in the calling crate.
 #![cfg_attr(default_field_values, feature(default_field_values))]
