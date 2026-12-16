@@ -319,7 +319,9 @@ macro_rules! __declare_and_register_lint {
             }
         }
 
-        $crate::declare_lint!($(#[$attr])* $vis $NAME, $Level, $desc);
+        // rust-lang/rust#167285 (nightly-2026-12-10) requires a trailing comma after the
+        // description. Earlier `declare_lint!` definitions accept one.
+        $crate::declare_lint!($(#[$attr])* $vis $NAME, $Level, $desc,);
     };
 }
 

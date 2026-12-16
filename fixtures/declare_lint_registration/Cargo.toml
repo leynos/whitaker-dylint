@@ -1,0 +1,17 @@
+[package]
+name = "declare_lint_registration"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Minimal lint library that checks dylint_linting's lint registration macros expand on every supported nightly"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+dylint_linting = { path = "../../utils/linting" }
+
+[package.metadata.rust-analyzer]
+rustc_private = true
+
+[workspace]

@@ -1,0 +1,2 @@
+# This crate is deliberately dependency-free apart from `dylint_linting`; the repository-wide
+# disallowed methods assume `dylint_internal` is available.
