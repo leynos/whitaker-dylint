@@ -71,6 +71,8 @@ class PackageTest(unittest.TestCase):
         for tool in ("cargo-dylint", "dylint-link"):
             stem = f"{tool}-{target}-v{VERSION}"
             archive = out / f"{stem}.tgz"
+            # Bytes 4 to 7 of a gzip header hold its timestamp, which must be zero.
+            self.assertEqual(archive.read_bytes()[4:8], b"\0\0\0\0")
             with tarfile.open(archive) as tar:
                 members = {m.name: m for m in tar.getmembers()}
             self.assertEqual(set(members), {stem, f"{stem}/{tool}"})
@@ -114,10 +116,26 @@ class PackageTest(unittest.TestCase):
         archive = out / f"{stem}.zip"
         with zipfile.ZipFile(archive) as zf:
             self.assertEqual(zf.namelist(), [f"{stem}/cargo-dylint.exe"])
+            member = zf.infolist()[0]
+            # 1700000000 is 2023-11-14 22:13:20 UTC; the member's mode is 0755.
+            self.assertEqual(member.date_time, (2023, 11, 14, 22, 13, 20))
+            self.assertEqual(member.external_attr >> 16, 0o755)
         digest = hashlib.sha256(archive.read_bytes()).hexdigest()
         self.assertEqual(
             (out / f"{archive.name}.sha256").read_text(), f"{digest}  {archive.name}\n"
         )
+
+    def test_the_wrong_number_of_arguments_is_a_usage_error(self) -> None:
+        """Exit 2 and print the usage when the command line is wrong."""
+        result = subprocess.run(
+            [sys.executable, "-I", str(PACKAGE), "x86_64-unknown-linux-gnu"],
+            env={**os.environ, "SOURCE_DATE_EPOCH": EPOCH},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("Usage: package.py", result.stderr)
 
     def test_a_missing_binary_is_an_error(self) -> None:
         target = "x86_64-unknown-linux-gnu"

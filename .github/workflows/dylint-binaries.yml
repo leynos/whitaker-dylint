@@ -55,6 +55,10 @@ jobs:
       toolchain: ${{ steps.versions.outputs.toolchain }}
 
     steps:
+      # The planning script comes from the commit that triggered the run; the build below checks
+      # out the ref the plan selects.
+      - uses: actions/checkout@v7
+
       - id: plan
         env:
           EVENT: ${{ github.event_name }}
@@ -62,21 +66,7 @@ jobs:
           INPUT_TAG: ${{ github.event.inputs.tag }}
           REF_NAME: ${{ github.ref_name }}
           SHA: ${{ github.sha }}
-        run: |
-          set -euo pipefail
-          if [[ "$EVENT" = push ]]; then
-            ref=$REF_NAME tag=$REF_NAME publish=true
-          elif [[ "$EVENT" = pull_request || "$DRY_RUN" = true ]]; then
-            ref=$SHA tag="" publish=false
-          else
-            [[ "$INPUT_TAG" == binaries-v* ]] || { echo "::error::tag must match binaries-v*"; exit 1; }
-            ref=$INPUT_TAG tag=$INPUT_TAG publish=true
-          fi
-          {
-            echo "ref=$ref"
-            echo "tag=$tag"
-            echo "publish=$publish"
-          } >> "$GITHUB_OUTPUT"
+        run: bash .github/scripts/dylint_binaries/plan.sh
 
       - uses: actions/checkout@v7
         with:
@@ -84,15 +74,7 @@ jobs:
 
       - name: Read the version and toolchain
         id: versions
-        run: |
-          set -euo pipefail
-          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' cargo-dylint/Cargo.toml | head -n 1)
-          link_version=$(sed -n 's/^version = "\(.*\)"$/\1/p' dylint-link/Cargo.toml | head -n 1)
-          [[ -n "$version" && "$version" = "$link_version" ]] || { echo "::error::cargo-dylint ($version) and dylint-link ($link_version) versions differ"; exit 1; }
-          {
-            echo "version=$version"
-            echo "toolchain=$(tr -d '[:space:]' < .github/scripts/dylint_binaries/toolchain)"
-          } >> "$GITHUB_OUTPUT"
+        run: bash .github/scripts/dylint_binaries/versions.sh
 
   test-scripts:
     name: Test the release scripts
@@ -107,6 +89,8 @@ jobs:
       - run: python3 -I .github/scripts/dylint_binaries/test_package.py
 
       - run: python3 -I .github/scripts/dylint_binaries/test_smoke.py
+
+      - run: python3 -I .github/scripts/dylint_binaries/test_workflow.py
 
   build:
     name: Build (${{ matrix.target }})

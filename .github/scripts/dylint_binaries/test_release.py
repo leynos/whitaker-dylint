@@ -233,6 +233,12 @@ class ReleaseTest(unittest.TestCase):
         self.assertNotIn(["release", "edit"], verbs)
         self.assertTrue(json.loads(self.state.read_text())["release"]["draft"])
 
+    def test_the_wrong_arguments_are_a_usage_error(self) -> None:
+        """Exit 2 for an unknown subcommand or the wrong number of arguments."""
+        for args in ((), ("publish", "dist"), ("delete", "a", "b", "c", "d")):
+            with self.subTest(args=args):
+                self.assertEqual(self.run_release(*args).returncode, 2)
+
     def test_a_failing_release_lookup_stops_before_any_change(self) -> None:
         """Stop before any change when the release lookup itself fails.
 
