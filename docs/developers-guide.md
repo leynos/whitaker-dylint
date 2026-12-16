@@ -24,6 +24,7 @@ Running the tests:
 python3 -I .github/scripts/dylint_binaries/test_release.py
 python3 -I .github/scripts/dylint_binaries/test_package.py
 python3 -I .github/scripts/dylint_binaries/test_smoke.py
+python3 -I .github/scripts/dylint_binaries/test_workflow.py
 ```
 
 `test_release.py` runs `release.py` against a fake `gh` that records its calls. One test walks every
@@ -32,7 +33,12 @@ published; with or without an unexpected asset) and checks that a published rele
 modified, that a draft is completed only when every asset it already holds is identical, and that
 nothing is ever deleted. `release.py` keeps deciding (`plan`, a pure function) apart from reading
 GitHub (`release_assets`) and acting on it (`publish`), and takes `gh` as a parameter. The workflow
-runs all three test files, and the builds wait for them.
+runs all four test files, and the builds wait for them.
+
+`test_workflow.py` tests the two steps the workflow's `plan` job runs, which live in `plan.sh` and
+`versions.sh` so that they can be tested: the four event routes (pushed tag, pull request, dry-run
+dispatch, publishing dispatch), the refusal of a publishing dispatch whose tag is not `binaries-v*`,
+and the requirement that `cargo-dylint` and `dylint-link` declare one version.
 
 Triggers: a pull request that touches the build runs the whole workflow as a dry run, and so does a
 manual dispatch with `dry_run` left on. Only a `binaries-v*` tag, or a dispatch with `dry_run` off
