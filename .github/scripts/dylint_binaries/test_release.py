@@ -234,6 +234,11 @@ class ReleaseTest(unittest.TestCase):
         self.assertTrue(json.loads(self.state.read_text())["release"]["draft"])
 
     def test_a_failing_release_lookup_stops_before_any_change(self) -> None:
+        """Stop before any change when the release lookup itself fails.
+
+        The fake `gh` answers every API call with HTTP 500. Publishing must exit 1, show the
+        error, and make no `gh release` call, so a failed read is never treated as "no release".
+        """
         self.assemble()
         self.start(None)
         result = self.run_release(
@@ -249,6 +254,11 @@ class ReleaseTest(unittest.TestCase):
         self.assertEqual([c for c in self.calls() if c[0] == "release"], [])
 
     def test_reading_a_release_changes_nothing(self) -> None:
+        """Read a release through the API only.
+
+        `release_assets` is given a recording runner. It must report the draft's assets and make
+        no `release` subcommand call, only `api` reads.
+        """
         calls: list[tuple[str, ...]] = []
 
         def run(*args: str) -> str:
@@ -266,6 +276,10 @@ class ReleaseTest(unittest.TestCase):
         self.assertTrue(all(c[0] == "api" for c in calls))
 
     def test_two_releases_with_one_tag_are_refused(self) -> None:
+        """Refuse a tag that two releases share.
+
+        Duplicates make "the release" ambiguous, so `release_assets` raises `ReleaseError`.
+        """
         release = {"tag_name": "t", "draft": True, "assets": []}
         with self.assertRaises(release_module.ReleaseError):
             release_module.release_assets(
@@ -273,6 +287,11 @@ class ReleaseTest(unittest.TestCase):
             )
 
     def test_the_plan_is_a_pure_function_of_the_digests(self) -> None:
+        """Choose create, noop, complete or refuse from digests alone.
+
+        Covers a missing release, an identical published one, a differing published one, a draft
+        missing an asset, a draft with a conflicting digest, and a draft with an unexpected asset.
+        """
         plan, remote_type = release_module.plan, release_module.Remote
         local = {"a": "1", "b": "2"}
         self.assertEqual(plan(local, None), release_module.Plan("create", ("a", "b")))

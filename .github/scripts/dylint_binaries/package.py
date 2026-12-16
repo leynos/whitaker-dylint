@@ -20,6 +20,7 @@ import sys
 import tarfile
 import time
 import zipfile
+from collections.abc import Mapping
 from pathlib import Path
 
 TOOLS = ("cargo-dylint", "dylint-link")
@@ -110,32 +111,29 @@ def write_zip(archive: Path, stem: str, binary: Path, epoch: int) -> None:
         zf.writestr(info, binary.read_bytes(), compresslevel=9)
 
 
-def main(argv: list[str]) -> int:
+def package_target(
+    target: str, version: str, target_dir: Path, out_dir: Path, epoch: int
+) -> int:
     """Package both tools for one target and write their checksum sidecars.
-
-    Requires the `SOURCE_DATE_EPOCH` environment variable, the commit time in seconds, so archives
-    do not depend on when they were built.
 
     Parameters
     ----------
-    argv : list[str]
-        Command line: program name, target triple, version, target directory, output directory.
+    target : str
+        Target triple; a name containing `windows` selects `.exe` binaries and zip archives.
+    version : str
+        Release version embedded in the archive names.
+    target_dir : Path
+        Cargo target directory holding `<target>/release/<tool>`.
+    out_dir : Path
+        Directory to write archives and sidecars into; created if missing.
+    epoch : int
+        Modification time of every archive member, in seconds since the epoch.
 
     Returns
     -------
     int
-        0 on success, 1 if a built binary is missing, 2 on a usage error.
+        0 on success, 1 if a built binary is missing.
     """
-    if len(argv) != 5:
-        print(__doc__, file=sys.stderr)
-        return 2
-    target, version, target_dir, out_dir = (
-        argv[1],
-        argv[2],
-        Path(argv[3]),
-        Path(argv[4]),
-    )
-    epoch = int(os.environ["SOURCE_DATE_EPOCH"])
     windows = "windows" in target
     out_dir.mkdir(parents=True, exist_ok=True)
     for tool in TOOLS:
@@ -146,11 +144,38 @@ def main(argv: list[str]) -> int:
             return 1
         archive = out_dir / f"{stem}.{'zip' if windows else 'tgz'}"
         (write_zip if windows else write_tgz)(archive, stem, binary, epoch)
+        digest = sha256_file(archive)
         (out_dir / f"{archive.name}.sha256").write_text(
-            f"{sha256_file(archive)}  {archive.name}\n", encoding="utf-8"
+            f"{digest}  {archive.name}\n", encoding="utf-8"
         )
-        print(f"{archive.name} {sha256_file(archive)}")
+        print(f"{archive.name} {digest}")
     return 0
+
+
+def main(argv: list[str], environ: Mapping[str, str] = os.environ) -> int:
+    """Read the command line and the epoch, then package one target.
+
+    Requires `SOURCE_DATE_EPOCH` in the environment, the commit time in seconds, so archives
+    do not depend on when they were built.
+
+    Parameters
+    ----------
+    argv : list[str]
+        Command line: program name, target triple, version, target directory, output directory.
+    environ : Mapping[str, str]
+        The environment to read `SOURCE_DATE_EPOCH` from; replace it to test without setting
+        process-wide variables.
+
+    Returns
+    -------
+    int
+        0 on success, 1 if a built binary is missing, 2 on a usage error.
+    """
+    if len(argv) != 5:
+        print(__doc__, file=sys.stderr)
+        return 2
+    epoch = int(environ["SOURCE_DATE_EPOCH"])
+    return package_target(argv[1], argv[2], Path(argv[3]), Path(argv[4]), epoch)
 
 
 if __name__ == "__main__":
