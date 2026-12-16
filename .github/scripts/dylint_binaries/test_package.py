@@ -43,7 +43,7 @@ class PackageTest(unittest.TestCase):
         self.tmp.cleanup()
 
     def package(
-        self, target: str, target_dir: Path, out: Path
+        self, target: str, target_dir: Path, out: Path, epoch: str = EPOCH
     ) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
             [
@@ -55,7 +55,7 @@ class PackageTest(unittest.TestCase):
                 str(target_dir),
                 str(out),
             ],
-            env={**os.environ, "SOURCE_DATE_EPOCH": EPOCH},
+            env={**os.environ, "SOURCE_DATE_EPOCH": epoch},
             capture_output=True,
             text=True,
             check=False,
@@ -124,6 +124,17 @@ class PackageTest(unittest.TestCase):
         self.assertEqual(
             (out / f"{archive.name}.sha256").read_text(), f"{digest}  {archive.name}\n"
         )
+
+    def test_a_zip_clamps_an_epoch_before_1980(self) -> None:
+        """Store 1980-01-01 in a zip member when the epoch predates what ZIP can record."""
+        target = "x86_64-pc-windows-msvc"
+        out = self.root / "out"
+        result = self.package(
+            target, make_target_dir(self.root / "t", target, 1.0), out, epoch="0"
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        with zipfile.ZipFile(out / f"cargo-dylint-{target}-v{VERSION}.zip") as zf:
+            self.assertEqual(zf.infolist()[0].date_time, (1980, 1, 1, 0, 0, 0))
 
     def test_the_wrong_number_of_arguments_is_a_usage_error(self) -> None:
         """Exit 2 and print the usage when the command line is wrong."""
