@@ -265,7 +265,8 @@ fn the_version_probe_searches_the_toolchain_library_directory() -> Result<()> {
     let lib = rustup_home.join("toolchains/nightly-test/lib");
     for (version, outdated) in [("0.0.1", true), (env!("CARGO_PKG_VERSION"), false)] {
         let driver = stub_driver(tempdir.path(), &lib, version)?;
-        let reported = is_outdated_with("nightly-test", &driver, Some(&rustup_home), None)?;
+        let command = driver_command_with("nightly-test", &driver, Some(&rustup_home), None)?;
+        let reported = is_older(command)?;
         assert_eq!(outdated, reported, "driver reporting {version}");
     }
     Ok(())
@@ -282,7 +283,8 @@ fn a_driver_that_cannot_load_is_refused_not_trusted() -> Result<()> {
     let driver = stub_driver(tempdir.path(), &lib, env!("CARGO_PKG_VERSION"))?;
 
     // Without a rustup home the stub cannot find its library, as in the failure being fixed.
-    let status = is_outdated_with("nightly-test", &driver, None, None).map(|outdated| {
+    let command = driver_command_with("nightly-test", &driver, None, None)?;
+    let status = is_older(command).map(|outdated| {
         if outdated {
             DriverStatus::Outdated
         } else {
@@ -332,6 +334,35 @@ fn stub_driver(dir: &Path, lib: &Path, version: &str) -> Result<PathBuf> {
     set_permissions(&driver, Permissions::from_mode(0o755))
         .with_context(|| format!("`set_permissions` failed for `{}`", driver.display()))?;
     Ok(driver)
+}
+
+/// Check that the command that `cargo dylint list` and the version probe both run puts the
+/// toolchain's library directory first on the loader's search path, ahead of what was inherited.
+#[cfg(unix)]
+#[test]
+fn the_shared_driver_command_gets_the_toolchain_library_directory() -> Result<()> {
+    let rustup_home = Path::new("/rustup");
+    let command = driver_command_with(
+        "nightly-test",
+        Path::new("cached-driver"),
+        Some(rustup_home),
+        Some(OsStr::new("/inherited")),
+    )?;
+    let var = dylib_path_var().ok_or_else(|| anyhow!("no loader variable on this platform"))?;
+    let value = command
+        .get_envs()
+        .find_map(|(name, value)| (name == var).then_some(value))
+        .flatten()
+        .ok_or_else(|| anyhow!("the command does not set {var}"))?;
+    let entries = split_paths(value).collect::<Vec<_>>();
+    assert_eq!(
+        vec![
+            PathBuf::from("/rustup/toolchains/nightly-test/lib"),
+            PathBuf::from("/inherited")
+        ],
+        entries
+    );
+    Ok(())
 }
 
 /// Check that the loader search path never gains an empty entry, which would mean the current

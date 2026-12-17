@@ -7,8 +7,7 @@
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use cargo_metadata::{Metadata, MetadataCommand};
 use dylint_internal::{
-    CommandExt, cargo, driver as dylint_driver, env, parse_path_with_toolchain,
-    rustup::SanitizeEnvironment,
+    CommandExt, cargo, env, parse_path_with_toolchain, rustup::SanitizeEnvironment,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -509,7 +508,7 @@ fn list_lints(opts: &opts::Dylint, resolved: &ToolchainMap) -> Result<()> {
 
             // smoelius: `-W help` is the normal way to list lints, so we can be sure it
             // gets the lints loaded. However, we don't actually use it to list the lints.
-            let mut command = dylint_driver(toolchain, &driver)?;
+            let mut command = driver_builder::driver_command(toolchain, &driver)?;
             command
                 .envs([
                     (env::DYLINT_LIBS, dylint_libs.as_str()),
