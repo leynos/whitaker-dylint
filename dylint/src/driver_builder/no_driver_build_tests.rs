@@ -288,7 +288,7 @@ fn the_version_probe_searches_the_toolchain_library_directory() -> Result<()> {
         let driver = stub_driver(tempdir.path(), &lib, version)?;
         assert_eq!(
             outdated,
-            is_outdated_with("nightly-test", &driver, Some(&rustup_home))?,
+            is_outdated_with("nightly-test", &driver, Some(&rustup_home), None)?,
             "driver reporting {version}"
         );
     }
@@ -305,7 +305,7 @@ fn a_driver_that_cannot_load_is_refused_not_trusted() -> Result<()> {
     let driver = stub_driver(tempdir.path(), &lib, env!("CARGO_PKG_VERSION"))?;
 
     // Without a rustup home the stub cannot find its library, as in the failure being fixed.
-    let status = is_outdated_with("nightly-test", &driver, None).map(|outdated| {
+    let status = is_outdated_with("nightly-test", &driver, None, None).map(|outdated| {
         if outdated {
             DriverStatus::Outdated
         } else {
@@ -329,5 +329,25 @@ fn a_driver_that_cannot_load_is_refused_not_trusted() -> Result<()> {
     assert!(message.contains("unverifiable"), "{message}");
     assert!(message.contains("--no-driver-build"), "{message}");
     assert!(!built.get(), "refusal must not build");
+    Ok(())
+}
+
+/// Check that the loader search path never gains an empty entry, which would mean the current
+/// directory, whether the inherited value is unset, empty or holds an empty entry.
+#[test]
+fn the_probe_search_path_has_no_empty_entries() -> Result<()> {
+    let lib = PathBuf::from("/tc/lib");
+    for (inherited, expected) in [
+        (None, vec!["/tc/lib"]),
+        (Some(""), vec!["/tc/lib"]),
+        (Some("a::b"), vec!["/tc/lib", "a", "b"]),
+        (Some(":a:"), vec!["/tc/lib", "a"]),
+    ] {
+        let path = prepend_library_dir(lib.clone(), inherited.map(OsStr::new))?;
+        let entries = std::env::split_paths(&path)
+            .map(|entry| entry.display().to_string())
+            .collect::<Vec<_>>();
+        assert_eq!(expected, entries, "inherited {inherited:?}");
+    }
     Ok(())
 }

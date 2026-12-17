@@ -12,7 +12,7 @@ use dylint_internal::{
 use semver::Version;
 use std::{
     env::{consts, home_dir, var_os},
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     fs::{copy, create_dir_all, rename, write},
     path::{Path, PathBuf},
 };
@@ -153,7 +153,13 @@ enum DriverStatus {
 /// refusal policy.
 fn is_outdated(toolchain: &str, driver: &Path) -> Result<bool> {
     let rustup_home = env::var(env::RUSTUP_HOME).ok().map(PathBuf::from);
-    is_outdated_with(toolchain, driver, rustup_home.as_deref())
+    let inherited = dylib_path_var().and_then(var_os);
+    is_outdated_with(
+        toolchain,
+        driver,
+        rustup_home.as_deref(),
+        inherited.as_deref(),
+    )
 }
 
 /// Name of the variable through which this platform's loader finds shared libraries.
@@ -170,6 +176,19 @@ const fn dylib_path_var() -> Option<&'static str> {
     }
 }
 
+/// Put `lib` first in a loader search path, dropping empty entries.
+///
+/// An empty entry makes the loader search the current directory, so a probe run from inside a
+/// repository could load a library from it. Unset, empty and `a::b` inherited values therefore
+/// contribute no empty entry.
+fn prepend_library_dir(lib: PathBuf, existing: Option<&OsStr>) -> Result<OsString> {
+    let inherited = existing.map(std::env::split_paths).into_iter().flatten();
+    std::env::join_paths(
+        std::iter::once(lib).chain(inherited.filter(|path| !path.as_os_str().is_empty())),
+    )
+    .map_err(Into::into)
+}
+
 /// Build the command that asks a cached driver for its version.
 ///
 /// A driver links the toolchain's `rustc_driver` library. Drivers that Dylint builds record an
@@ -177,25 +196,31 @@ const fn dylib_path_var() -> Option<&'static str> {
 /// moved since) may not. Putting `<rustup_home>/toolchains/<toolchain>/lib` first on the loader's
 /// search path lets such a driver answer `-V`. Without `rustup_home` the search path is unchanged,
 /// and a driver that cannot load is reported as unverifiable, never as current.
+///
+/// `inherited` is the loader variable's current value, passed in so that tests need not change
+/// the environment.
 fn probe_command(
     toolchain: &str,
     driver: &Path,
     rustup_home: Option<&Path>,
+    inherited: Option<&OsStr>,
 ) -> Result<std::process::Command> {
     let mut command = dylint_driver(toolchain, driver)?;
     if let (Some(var), Some(rustup_home)) = (dylib_path_var(), rustup_home) {
         let lib = rustup_home.join("toolchains").join(toolchain).join("lib");
-        let existing = var_os(var).unwrap_or_default();
-        let path =
-            std::env::join_paths(std::iter::once(lib).chain(std::env::split_paths(&existing)))?;
-        command.env(var, path);
+        command.env(var, prepend_library_dir(lib, inherited)?);
     }
     Ok(command)
 }
 
 /// [`is_outdated`] with the rustup home supplied, so that tests need not change the environment.
-fn is_outdated_with(toolchain: &str, driver: &Path, rustup_home: Option<&Path>) -> Result<bool> {
-    let mut command = probe_command(toolchain, driver, rustup_home)?;
+fn is_outdated_with(
+    toolchain: &str,
+    driver: &Path,
+    rustup_home: Option<&Path>,
+    inherited: Option<&OsStr>,
+) -> Result<bool> {
+    let mut command = probe_command(toolchain, driver, rustup_home, inherited)?;
     let output = command.args(["-V"]).logged_output(true)?;
     let stdout = std::str::from_utf8(&output.stdout)?;
     let theirs = stdout
