@@ -4,14 +4,14 @@ use assert_cmd::cargo::cargo_bin_cmd;
 use dylint_internal::env;
 use std::{
     env::consts,
-    fs,
+    fs, io,
     path::{Path, PathBuf},
 };
 use tempfile::{Builder, NamedTempFile, TempDir, tempdir, tempdir_in};
 
 /// Check that a missing cached driver fails before any tool is provisioned.
 #[test]
-fn missing_driver_refusal_reaches_get_without_starting_a_build() -> std::io::Result<()> {
+fn missing_driver_refusal_reaches_get_without_starting_a_build() -> io::Result<()> {
     let tempdir = tempdir()?;
     let library = create_library(&tempdir)?;
     let empty_path = tempdir_in(&tempdir)?;
@@ -33,7 +33,7 @@ fn missing_driver_refusal_reaches_get_without_starting_a_build() -> std::io::Res
 /// Check that quiet mode reports the original failure to probe an unusable cached driver.
 #[cfg_attr(dylint_lib = "general", allow(non_thread_safe_call_in_test))]
 #[test]
-fn quiet_unverifiable_cached_driver_refusal_preserves_the_probe_cause() -> std::io::Result<()> {
+fn quiet_unverifiable_cached_driver_refusal_preserves_the_probe_cause() -> io::Result<()> {
     let tempdir = tempdir()?;
     let library = create_library(&tempdir)?;
     let empty_path = tempdir_in(&tempdir)?;
@@ -62,7 +62,7 @@ fn quiet_unverifiable_cached_driver_refusal_preserves_the_probe_cause() -> std::
 #[cfg(unix)]
 #[cfg_attr(dylint_lib = "general", allow(non_thread_safe_call_in_test))]
 #[test]
-fn outdated_cached_driver_refusal_does_not_replace_the_driver() -> std::io::Result<()> {
+fn outdated_cached_driver_refusal_does_not_replace_the_driver() -> io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
 
     const EXECUTABLE_DRIVER_MODE: u32 = 0o755;
@@ -90,7 +90,7 @@ fn outdated_cached_driver_refusal_does_not_replace_the_driver() -> std::io::Resu
     Ok(())
 }
 
-fn create_library(tempdir: &TempDir) -> std::io::Result<NamedTempFile> {
+fn create_library(tempdir: &TempDir) -> io::Result<NamedTempFile> {
     Builder::new()
         .prefix(&format!("{}refusal", consts::DLL_PREFIX))
         .suffix(&format!("@no-driver-build-test{}", consts::DLL_SUFFIX))
@@ -98,7 +98,7 @@ fn create_library(tempdir: &TempDir) -> std::io::Result<NamedTempFile> {
 }
 
 /// Write a test driver into the isolated driver's cache and return its path.
-fn create_cached_driver(tempdir: &TempDir, contents: &[u8]) -> std::io::Result<PathBuf> {
+fn create_cached_driver(tempdir: &TempDir, contents: &[u8]) -> io::Result<PathBuf> {
     let driver = driver_cache_path(tempdir.path());
     let parent = driver.parent().expect("driver path has a parent");
     fs::create_dir_all(parent)?;
@@ -113,6 +113,25 @@ fn driver_cache_path(cache_root: &Path) -> PathBuf {
     cache_root
         .join("no-driver-build-test")
         .join("dylint-driver")
+}
+
+/// Run a command and check that driver refusal names the status, path, and cache requirement.
+fn assert_refusal(
+    mut command: assert_cmd::Command,
+    status: &str,
+    driver: &Path,
+) -> io::Result<String> {
+    let output = command.output()?;
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert!(!output.status.success(), "refusal should exit with failure");
+    assert!(stderr.contains("Compiler driver"), "{stderr}");
+    assert!(stderr.contains(status), "{stderr}");
+    assert!(stderr.contains(&driver.display().to_string()), "{stderr}");
+    assert!(
+        stderr.contains("--no-driver-build requires a prebuilt compatible driver"),
+        "{stderr}"
+    );
+    Ok(stderr)
 }
 
 /// Build a `cargo dylint list` command isolated from host tools and driver caches.
@@ -144,27 +163,8 @@ fn list_command(
     command
 }
 
-/// Run a command and check that driver refusal names the status, path, and cache requirement.
-fn assert_refusal(
-    mut command: assert_cmd::Command,
-    status: &str,
-    driver: &Path,
-) -> std::io::Result<String> {
-    let output = command.output()?;
-    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-    assert!(!output.status.success(), "refusal should exit with failure");
-    assert!(stderr.contains("Compiler driver"), "{stderr}");
-    assert!(stderr.contains(status), "{stderr}");
-    assert!(stderr.contains(&driver.display().to_string()), "{stderr}");
-    assert!(
-        stderr.contains("--no-driver-build requires a prebuilt compatible driver"),
-        "{stderr}"
-    );
-    Ok(stderr)
-}
-
 /// Check that the isolated executable directory remains empty after refusal.
-fn assert_no_tool_provisioned(empty_path: &TempDir) -> std::io::Result<()> {
+fn assert_no_tool_provisioned(empty_path: &TempDir) -> io::Result<()> {
     let entries = fs::read_dir(empty_path)?;
     assert_eq!(
         0,

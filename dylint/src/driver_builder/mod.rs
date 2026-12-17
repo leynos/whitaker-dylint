@@ -162,6 +162,55 @@ fn is_outdated(toolchain: &str, driver: &Path) -> Result<bool> {
     )
 }
 
+/// [`is_outdated`] with the rustup home supplied, so that tests need not change the environment.
+fn is_outdated_with(
+    toolchain: &str,
+    driver: &Path,
+    rustup_home: Option<&Path>,
+    inherited: Option<&OsStr>,
+) -> Result<bool> {
+    let mut command = probe_command(toolchain, driver, rustup_home, inherited)?;
+    let output = command.args(["-V"]).logged_output(true)?;
+    let stdout = std::str::from_utf8(&output.stdout)?;
+    let theirs = stdout
+        .trim_end()
+        .rsplit_once(' ')
+        .map(|(_, s)| s)
+        .ok_or_else(|| anyhow!("Could not determine driver version"))?;
+
+    let their_version = Version::parse(theirs)
+        .with_context(|| format!("Could not parse driver version `{theirs}`"))?;
+
+    let our_version = Version::parse(env!("CARGO_PKG_VERSION"))?;
+
+    Ok(their_version < our_version)
+}
+
+/// Build the command that asks a cached driver for its version.
+///
+/// A driver links the toolchain's `rustc_driver` library. Drivers that Dylint builds record an
+/// absolute run path to it, but a driver built elsewhere (a prebuilt download, or a toolchain moved
+/// since) may not. Putting `<rustup_home>/toolchains/<toolchain>/lib` first on the loader's search
+/// path lets such a driver answer `-V`. Without `rustup_home` the search path is unchanged, and a
+/// driver that cannot load is reported as unverifiable, never as current.
+///
+/// `inherited` is the loader variable's current value, passed in so that tests need not change the
+/// environment.
+fn probe_command(
+    toolchain: &str,
+    driver: &Path,
+    rustup_home: Option<&Path>,
+    inherited: Option<&OsStr>,
+) -> Result<std::process::Command> {
+    let mut command = dylint_driver(toolchain, driver)?;
+    if let (Some(var), Some(rustup_home)) = (dylib_path_var(), rustup_home) {
+        let lib = rustup_home.join("toolchains").join(toolchain).join("lib");
+        let search_path = prepend_library_dir(lib, inherited)?;
+        command.env(var, search_path);
+    }
+    Ok(command)
+}
+
 /// Name of the variable through which this platform's loader finds shared libraries.
 ///
 /// Windows has no such variable here: [`dylint_driver`] already prepends the toolchain's `bin`
@@ -185,54 +234,6 @@ fn prepend_library_dir(lib: PathBuf, existing: Option<&OsStr>) -> Result<OsStrin
     let inherited = existing.map(split_paths).into_iter().flatten();
     join_paths(std::iter::once(lib).chain(inherited.filter(|path| !path.as_os_str().is_empty())))
         .map_err(Into::into)
-}
-
-/// Build the command that asks a cached driver for its version.
-///
-/// A driver links the toolchain's `rustc_driver` library. Drivers that Dylint builds record an
-/// absolute run path to it, but a driver built elsewhere (a prebuilt download, or a toolchain moved
-/// since) may not. Putting `<rustup_home>/toolchains/<toolchain>/lib` first on the loader's search
-/// path lets such a driver answer `-V`. Without `rustup_home` the search path is unchanged, and a
-/// driver that cannot load is reported as unverifiable, never as current.
-///
-/// `inherited` is the loader variable's current value, passed in so that tests need not change the
-/// environment.
-fn probe_command(
-    toolchain: &str,
-    driver: &Path,
-    rustup_home: Option<&Path>,
-    inherited: Option<&OsStr>,
-) -> Result<std::process::Command> {
-    let mut command = dylint_driver(toolchain, driver)?;
-    if let (Some(var), Some(rustup_home)) = (dylib_path_var(), rustup_home) {
-        let lib = rustup_home.join("toolchains").join(toolchain).join("lib");
-        command.env(var, prepend_library_dir(lib, inherited)?);
-    }
-    Ok(command)
-}
-
-/// [`is_outdated`] with the rustup home supplied, so that tests need not change the environment.
-fn is_outdated_with(
-    toolchain: &str,
-    driver: &Path,
-    rustup_home: Option<&Path>,
-    inherited: Option<&OsStr>,
-) -> Result<bool> {
-    let mut command = probe_command(toolchain, driver, rustup_home, inherited)?;
-    let output = command.args(["-V"]).logged_output(true)?;
-    let stdout = std::str::from_utf8(&output.stdout)?;
-    let theirs = stdout
-        .trim_end()
-        .rsplit_once(' ')
-        .map(|(_, s)| s)
-        .ok_or_else(|| anyhow!("Could not determine driver version"))?;
-
-    let their_version = Version::parse(theirs)
-        .with_context(|| format!("Could not parse driver version `{theirs}`"))?;
-
-    let our_version = Version::parse(env!("CARGO_PKG_VERSION"))?;
-
-    Ok(their_version < our_version)
 }
 
 /// Reprobe transient cache-replacement results at most three times.

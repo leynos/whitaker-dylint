@@ -222,6 +222,10 @@ fn persistent_missing_probe_stops_after_three_attempts_and_refuses_build() -> Re
     Ok(())
 }
 
+fn transient_io_error(kind: std::io::ErrorKind, message: &str) -> Error {
+    Error::new(std::io::Error::new(kind, message)).context("driver status probe failed")
+}
+
 /// Retry a transient probe result and verify that the current driver is reused.
 fn assert_transient_probe_retries_and_reuses_current(
     first_probe: Result<DriverStatus>,
@@ -250,50 +254,19 @@ fn assert_transient_probe_retries_and_reuses_current(
     Ok(())
 }
 
-fn transient_io_error(kind: std::io::ErrorKind, message: &str) -> Error {
-    Error::new(std::io::Error::new(kind, message)).context("driver status probe failed")
-}
-
-/// Write an executable stub driver that reports `version` only if the loader's search path starts
-/// with `lib`, as a real driver needs to find the toolchain's `rustc_driver` library.
-#[cfg(unix)]
-fn stub_driver(dir: &Path, lib: &Path, version: &str) -> Result<PathBuf> {
-    use std::{
-        fs::{Permissions, set_permissions},
-        os::unix::fs::PermissionsExt,
-    };
-
-    let var = dylib_path_var().ok_or_else(|| anyhow!("no loader variable on this platform"))?;
-    let driver = dir.join("dylint-driver");
-    write(
-        &driver,
-        format!(
-            "#!/bin/sh\ncase \"${var}\" in\n  \"{lib}\"|\"{lib}\":*) echo \"nightly-test {version}\" ;;\n  *) echo \"error while loading shared libraries\" >&2; exit 127 ;;\nesac\n",
-            lib = lib.display(),
-        ),
-    )?;
-    set_permissions(&driver, Permissions::from_mode(0o755))?;
-    Ok(driver)
-}
-
 /// Check that the version probe finds the toolchain's libraries through the rustup home, and
 /// compares the version it then reads.
 #[cfg(unix)]
+#[cfg_attr(dylint_lib = "general", allow(non_thread_safe_call_in_test))]
 #[test]
 fn the_version_probe_searches_the_toolchain_library_directory() -> Result<()> {
-    let tempdir = tempdir()?;
+    let tempdir = tempdir().with_context(|| "`tempdir` failed")?;
     let rustup_home = tempdir.path().join("rustup");
-    let lib = rustup_home
-        .join("toolchains")
-        .join("nightly-test")
-        .join("lib");
+    let lib = rustup_home.join("toolchains/nightly-test/lib");
     for (version, outdated) in [("0.0.1", true), (env!("CARGO_PKG_VERSION"), false)] {
         let driver = stub_driver(tempdir.path(), &lib, version)?;
-        assert_eq!(
-            outdated,
-            is_outdated_with("nightly-test", &driver, Some(&rustup_home), None)?,
-            "driver reporting {version}"
-        );
+        let reported = is_outdated_with("nightly-test", &driver, Some(&rustup_home), None)?;
+        assert_eq!(outdated, reported, "driver reporting {version}");
     }
     Ok(())
 }
@@ -301,9 +274,10 @@ fn the_version_probe_searches_the_toolchain_library_directory() -> Result<()> {
 /// Check that a driver that cannot load its libraries is unverifiable, so that refusal rejects it
 /// rather than treating it as current.
 #[cfg(unix)]
+#[cfg_attr(dylint_lib = "general", allow(non_thread_safe_call_in_test))]
 #[test]
 fn a_driver_that_cannot_load_is_refused_not_trusted() -> Result<()> {
-    let tempdir = tempdir()?;
+    let tempdir = tempdir().with_context(|| "`tempdir` failed")?;
     let lib = tempdir.path().join("rustup/toolchains/nightly-test/lib");
     let driver = stub_driver(tempdir.path(), &lib, env!("CARGO_PKG_VERSION"))?;
 
@@ -328,11 +302,36 @@ fn a_driver_that_cannot_load_is_refused_not_trusted() -> Result<()> {
         Ok(())
     })
     .err()
-    .map_or_default(|error| error.to_string());
+    .as_ref()
+    .map_or_default(ToString::to_string);
     assert!(message.contains("unverifiable"), "{message}");
     assert!(message.contains("--no-driver-build"), "{message}");
     assert!(!built.get(), "refusal must not build");
     Ok(())
+}
+
+/// Write an executable stub driver that reports `version` only if the loader's search path starts
+/// with `lib`, as a real driver needs to find the toolchain's `rustc_driver` library.
+#[cfg(unix)]
+fn stub_driver(dir: &Path, lib: &Path, version: &str) -> Result<PathBuf> {
+    use std::{
+        fs::{Permissions, set_permissions},
+        os::unix::fs::PermissionsExt,
+    };
+
+    let var = dylib_path_var().ok_or_else(|| anyhow!("no loader variable on this platform"))?;
+    let driver = dir.join("dylint-driver");
+    write(
+        &driver,
+        format!(
+            "#!/bin/sh\ncase \"${var}\" in\n  \"{lib}\"|\"{lib}\":*) echo \"nightly-test {version}\" ;;\n  *) echo \"error while loading shared libraries\" >&2; exit 127 ;;\nesac\n",
+            lib = lib.display(),
+        ),
+    )
+    .with_context(|| format!("`write` failed for `{}`", driver.display()))?;
+    set_permissions(&driver, Permissions::from_mode(0o755))
+        .with_context(|| format!("`set_permissions` failed for `{}`", driver.display()))?;
+    Ok(driver)
 }
 
 /// Check that the loader search path never gains an empty entry, which would mean the current
