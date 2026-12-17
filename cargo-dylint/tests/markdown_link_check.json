@@ -15,12 +15,12 @@
       }
     }
   ],
-  "retryOn429": true,
-  "retryCount": 5,
-  "fallbackRetryDelay": "30s",
   "ignorePatterns": [
     {
       "pattern": "^https://[^/]*\\.openai\\.com/"
+    },
+    {
+      "pattern": "^https://(www\\.)?youtube\\.com/"
     }
   ],
   "replacementPatterns": [
