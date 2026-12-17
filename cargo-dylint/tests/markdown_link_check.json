@@ -18,6 +18,9 @@
   "ignorePatterns": [
     {
       "pattern": "^https://[^/]*\\.openai\\.com/"
+    },
+    {
+      "pattern": "^https://(www\\.)?youtube\\.com/"
     }
   ],
   "replacementPatterns": [
