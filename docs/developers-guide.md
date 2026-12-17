@@ -14,6 +14,8 @@ Requirements:
 - Python 3.12 or later for every script in the directory. The scripts use only the standard
   library, and the workflow runs them with `python3 -I`.
 - The GitHub CLI, `gh`, for `release.py publish`. The tests replace it with a fake.
+- Docker, for `container-build.sh`, which runs `build.sh` for the Linux x86_64 target inside the
+  image in `build-image/Dockerfile`. The other targets build on the runner directly.
 - The host toolchain pinned in `.github/scripts/dylint_binaries/toolchain`. `build.sh` reads that
   file, and builds with `--locked` and the reproducibility settings described in
   `dylint_binaries.md`. Change the pin in that file only; do not name a toolchain in the workflow.
