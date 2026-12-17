@@ -9,28 +9,20 @@
 # one definition. The container runs as the calling user, with the checkout and the Rust directories
 # mounted at their host paths, so `--remap-path-prefix` and file ownership behave as on the host.
 # Rust itself is the toolchain named in `toolchain`, which build.sh installs with the host's rustup
-# into RUSTUP_HOME. Only the variables named below enter the container; no credentials do.
+# into RUSTUP_HOME. Only the variables named below enter the container as environment variables; no credentials are among them.
 set -euo pipefail
 
 target=${1:?usage: container-build.sh TARGET}
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 root=$(cd "$here/../../.." && pwd -P)
-engine=${CONTAINER_ENGINE:-docker}
 cargo_home=${CARGO_HOME:-$HOME/.cargo}
 rustup_home=${RUSTUP_HOME:-$HOME/.rustup}
 mkdir -p "$cargo_home" "$rustup_home"
 
 image=dylint-build:local
-"$engine" build --quiet --tag "$image" "$here/build-image" >/dev/null
+docker build --quiet --tag "$image" "$here/build-image" >/dev/null
 
-# Rootless Podman maps the calling user to a different one unless told to keep the id.
-user=(--user "$(id -u):$(id -g)")
-engine_version=$("$engine" --version 2>&1 || true)
-if [[ "${engine_version,,}" == *podman* ]]; then
-    user+=(--userns=keep-id)
-fi
-
-"$engine" run --rm "${user[@]}" \
+docker run --rm --user "$(id -u):$(id -g)" \
     --volume "$root:$root" \
     --volume "$cargo_home:$cargo_home" \
     --volume "$rustup_home:$rustup_home" \
