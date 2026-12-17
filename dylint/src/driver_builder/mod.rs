@@ -152,7 +152,50 @@ enum DriverStatus {
 /// Execution, encoding, and version-parsing errors remain available to the caller's build or
 /// refusal policy.
 fn is_outdated(toolchain: &str, driver: &Path) -> Result<bool> {
+    let rustup_home = env::var(env::RUSTUP_HOME).ok().map(PathBuf::from);
+    is_outdated_with(toolchain, driver, rustup_home.as_deref())
+}
+
+/// Name of the variable through which this platform's loader finds shared libraries.
+///
+/// Windows has no such variable here: [`dylint_driver`] already prepends the toolchain's `bin`
+/// directory to `PATH`, where its DLLs live.
+const fn dylib_path_var() -> Option<&'static str> {
+    if cfg!(windows) {
+        None
+    } else if cfg!(target_os = "macos") {
+        Some("DYLD_FALLBACK_LIBRARY_PATH")
+    } else {
+        Some("LD_LIBRARY_PATH")
+    }
+}
+
+/// Build the command that asks a cached driver for its version.
+///
+/// A driver links the toolchain's `rustc_driver` library. Drivers that Dylint builds record an
+/// absolute run path to it, but a driver built elsewhere (a prebuilt download, or a toolchain
+/// moved since) may not. Putting `<rustup_home>/toolchains/<toolchain>/lib` first on the loader's
+/// search path lets such a driver answer `-V`. Without `rustup_home` the search path is unchanged,
+/// and a driver that cannot load is reported as unverifiable, never as current.
+fn probe_command(
+    toolchain: &str,
+    driver: &Path,
+    rustup_home: Option<&Path>,
+) -> Result<std::process::Command> {
     let mut command = dylint_driver(toolchain, driver)?;
+    if let (Some(var), Some(rustup_home)) = (dylib_path_var(), rustup_home) {
+        let lib = rustup_home.join("toolchains").join(toolchain).join("lib");
+        let existing = var_os(var).unwrap_or_default();
+        let path =
+            std::env::join_paths(std::iter::once(lib).chain(std::env::split_paths(&existing)))?;
+        command.env(var, path);
+    }
+    Ok(command)
+}
+
+/// [`is_outdated`] with the rustup home supplied, so that tests need not change the environment.
+fn is_outdated_with(toolchain: &str, driver: &Path, rustup_home: Option<&Path>) -> Result<bool> {
+    let mut command = probe_command(toolchain, driver, rustup_home)?;
     let output = command.args(["-V"]).logged_output(true)?;
     let stdout = std::str::from_utf8(&output.stdout)?;
     let theirs = stdout
@@ -483,5 +526,5 @@ mod tests {
 }
 
 #[cfg(test)]
-#[path = "driver_builder/no_driver_build_tests.rs"]
+#[path = "no_driver_build_tests.rs"]
 mod no_driver_build_tests;

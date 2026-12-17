@@ -22,11 +22,7 @@ fn refuses_missing_outdated_and_unverifiable_drivers_without_building() {
             Ok(())
         });
         assert!(!built.get(), "the {reason} driver must not be built");
-        let message = result
-            .err()
-            .as_ref()
-            .map(ToString::to_string)
-            .unwrap_or_default();
+        let message = result.err().as_ref().map_or_default(ToString::to_string);
         assert!(message.contains(reason), "{message}");
         assert!(message.contains("cached-driver"), "{message}");
         assert!(message.contains("--no-driver-build"), "{message}");
@@ -256,4 +252,82 @@ fn assert_transient_probe_retries_and_reuses_current(
 
 fn transient_io_error(kind: std::io::ErrorKind, message: &str) -> Error {
     Error::new(std::io::Error::new(kind, message)).context("driver status probe failed")
+}
+
+/// Write an executable stub driver that reports `version` only if the loader's search path starts
+/// with `lib`, as a real driver needs to find the toolchain's `rustc_driver` library.
+#[cfg(unix)]
+fn stub_driver(dir: &Path, lib: &Path, version: &str) -> Result<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let var = dylib_path_var().ok_or_else(|| anyhow!("no loader variable on this platform"))?;
+    let driver = dir.join("dylint-driver");
+    write(
+        &driver,
+        format!(
+            "#!/bin/sh\ncase \"${var}\" in\n  \"{lib}\"|\"{lib}\":*) echo \"nightly-test {version}\" ;;\n  *) echo \"error while loading shared libraries\" >&2; exit 127 ;;\nesac\n",
+            lib = lib.display(),
+        ),
+    )?;
+    std::fs::set_permissions(&driver, std::fs::Permissions::from_mode(0o755))?;
+    Ok(driver)
+}
+
+/// Check that the version probe finds the toolchain's libraries through the rustup home, and
+/// compares the version it then reads.
+#[cfg(unix)]
+#[test]
+fn the_version_probe_searches_the_toolchain_library_directory() -> Result<()> {
+    let tempdir = tempdir()?;
+    let rustup_home = tempdir.path().join("rustup");
+    let lib = rustup_home
+        .join("toolchains")
+        .join("nightly-test")
+        .join("lib");
+    for (version, outdated) in [("0.0.1", true), (env!("CARGO_PKG_VERSION"), false)] {
+        let driver = stub_driver(tempdir.path(), &lib, version)?;
+        assert_eq!(
+            outdated,
+            is_outdated_with("nightly-test", &driver, Some(&rustup_home))?,
+            "driver reporting {version}"
+        );
+    }
+    Ok(())
+}
+
+/// Check that a driver that cannot load its libraries is unverifiable, so that refusal rejects it
+/// rather than treating it as current.
+#[cfg(unix)]
+#[test]
+fn a_driver_that_cannot_load_is_refused_not_trusted() -> Result<()> {
+    let tempdir = tempdir()?;
+    let lib = tempdir.path().join("rustup/toolchains/nightly-test/lib");
+    let driver = stub_driver(tempdir.path(), &lib, env!("CARGO_PKG_VERSION"))?;
+
+    // Without a rustup home the stub cannot find its library, as in the failure being fixed.
+    let status = is_outdated_with("nightly-test", &driver, None).map(|outdated| {
+        if outdated {
+            DriverStatus::Outdated
+        } else {
+            DriverStatus::Current
+        }
+    });
+    assert!(status.is_err(), "the probe must fail: {status:?}");
+
+    let opts = opts::Dylint {
+        no_driver_build: true,
+        quiet: true,
+        ..Default::default()
+    };
+    let built = Cell::new(false);
+    let message = ensure_driver(&opts, &driver, status, || {
+        built.set(true);
+        Ok(())
+    })
+    .err()
+    .map_or_default(|error| error.to_string());
+    assert!(message.contains("unverifiable"), "{message}");
+    assert!(message.contains("--no-driver-build"), "{message}");
+    assert!(!built.get(), "refusal must not build");
+    Ok(())
 }

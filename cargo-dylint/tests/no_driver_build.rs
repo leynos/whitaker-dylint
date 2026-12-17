@@ -116,6 +116,10 @@ fn driver_cache_path(cache_root: &Path) -> PathBuf {
 }
 
 /// Build a `cargo dylint list` command isolated from host tools and driver caches.
+#[allow(
+    deprecated,
+    reason = "the test exercises the deprecated driver-path override"
+)]
 fn list_command(
     tempdir: &TempDir,
     empty_path: &TempDir,
