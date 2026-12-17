@@ -11,7 +11,7 @@ use dylint_internal::{
 };
 use semver::Version;
 use std::{
-    env::{consts, home_dir, var_os},
+    env::{consts, home_dir, join_paths, split_paths, var_os},
     ffi::{OsStr, OsString},
     fs::{copy, create_dir_all, rename, write},
     path::{Path, PathBuf},
@@ -182,23 +182,21 @@ const fn dylib_path_var() -> Option<&'static str> {
 /// repository could load a library from it. Unset, empty and `a::b` inherited values therefore
 /// contribute no empty entry.
 fn prepend_library_dir(lib: PathBuf, existing: Option<&OsStr>) -> Result<OsString> {
-    let inherited = existing.map(std::env::split_paths).into_iter().flatten();
-    std::env::join_paths(
-        std::iter::once(lib).chain(inherited.filter(|path| !path.as_os_str().is_empty())),
-    )
-    .map_err(Into::into)
+    let inherited = existing.map(split_paths).into_iter().flatten();
+    join_paths(std::iter::once(lib).chain(inherited.filter(|path| !path.as_os_str().is_empty())))
+        .map_err(Into::into)
 }
 
 /// Build the command that asks a cached driver for its version.
 ///
 /// A driver links the toolchain's `rustc_driver` library. Drivers that Dylint builds record an
-/// absolute run path to it, but a driver built elsewhere (a prebuilt download, or a toolchain
-/// moved since) may not. Putting `<rustup_home>/toolchains/<toolchain>/lib` first on the loader's
-/// search path lets such a driver answer `-V`. Without `rustup_home` the search path is unchanged,
-/// and a driver that cannot load is reported as unverifiable, never as current.
+/// absolute run path to it, but a driver built elsewhere (a prebuilt download, or a toolchain moved
+/// since) may not. Putting `<rustup_home>/toolchains/<toolchain>/lib` first on the loader's search
+/// path lets such a driver answer `-V`. Without `rustup_home` the search path is unchanged, and a
+/// driver that cannot load is reported as unverifiable, never as current.
 ///
-/// `inherited` is the loader variable's current value, passed in so that tests need not change
-/// the environment.
+/// `inherited` is the loader variable's current value, passed in so that tests need not change the
+/// environment.
 fn probe_command(
     toolchain: &str,
     driver: &Path,

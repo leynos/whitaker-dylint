@@ -258,7 +258,10 @@ fn transient_io_error(kind: std::io::ErrorKind, message: &str) -> Error {
 /// with `lib`, as a real driver needs to find the toolchain's `rustc_driver` library.
 #[cfg(unix)]
 fn stub_driver(dir: &Path, lib: &Path, version: &str) -> Result<PathBuf> {
-    use std::os::unix::fs::PermissionsExt;
+    use std::{
+        fs::{Permissions, set_permissions},
+        os::unix::fs::PermissionsExt,
+    };
 
     let var = dylib_path_var().ok_or_else(|| anyhow!("no loader variable on this platform"))?;
     let driver = dir.join("dylint-driver");
@@ -269,7 +272,7 @@ fn stub_driver(dir: &Path, lib: &Path, version: &str) -> Result<PathBuf> {
             lib = lib.display(),
         ),
     )?;
-    std::fs::set_permissions(&driver, std::fs::Permissions::from_mode(0o755))?;
+    set_permissions(&driver, Permissions::from_mode(0o755))?;
     Ok(driver)
 }
 
@@ -334,6 +337,7 @@ fn a_driver_that_cannot_load_is_refused_not_trusted() -> Result<()> {
 
 /// Check that the loader search path never gains an empty entry, which would mean the current
 /// directory, whether the inherited value is unset, empty or holds an empty entry.
+#[cfg(unix)]
 #[test]
 fn the_probe_search_path_has_no_empty_entries() -> Result<()> {
     let lib = PathBuf::from("/tc/lib");
@@ -344,7 +348,7 @@ fn the_probe_search_path_has_no_empty_entries() -> Result<()> {
         (Some(":a:"), vec!["/tc/lib", "a"]),
     ] {
         let path = prepend_library_dir(lib.clone(), inherited.map(OsStr::new))?;
-        let entries = std::env::split_paths(&path)
+        let entries = split_paths(&path)
             .map(|entry| entry.display().to_string())
             .collect::<Vec<_>>();
         assert_eq!(expected, entries, "inherited {inherited:?}");

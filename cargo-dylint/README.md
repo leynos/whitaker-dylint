@@ -43,6 +43,8 @@ The next two steps install Dylint and run all of this repository's [general-purp
 
 In the above example, the libraries are found via the command line. If you plan to run Dylint regularly, then consider using [workspace metadata]. For additional ways of finding libraries, see [How Dylint works].
 
+> `--no-driver-build` exists only in this fork. It was proposed upstream in trailofbits/dylint#2133, which was closed. It is ported here onto upstream v6.6.0.
+
 By default, Dylint builds compiler drivers when needed. Use `--no-driver-build` to prevent builds of missing, outdated, or unverifiable drivers; this option is off by default and requires a current driver to be pre-provisioned in the driver cache. Cached drivers are used according to Dylint's existing version policy. This option is independent of `--no-build`, which controls builds of lint libraries discovered through workspace metadata.
 
 For example, check a workspace using only cached compiler drivers:
