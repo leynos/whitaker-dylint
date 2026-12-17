@@ -127,9 +127,11 @@ a nightly newer than its release.
 
 Prebuilt `dylint-driver` assets are not published. The Unix driver that `cargo-dylint` builds
 carries an absolute `RUNPATH` into the builder's rustup toolchain (`<rustup>/toolchains/<name>/lib`),
-and `cargo-dylint`'s `-V` probe runs without `LD_LIBRARY_PATH`, so a driver built on one machine
-fails that probe on another unless the rustup directory is the same, and `cargo-dylint` then
-silently rebuilds it. GitHub-hosted and Ubicloud runners share `/home/runner/.rustup`, so
+and `cargo-dylint`'s `-V` probe puts `<RUSTUP_HOME>/toolchains/<name>/lib` first on the loader's
+search path (this fork's `--no-driver-build` change), so a driver whose `RUNPATH` points at another
+machine's rustup directory can still answer the probe. The run path itself still matters when the
+driver does real work, so the driver is only as portable as the rustup layout. Without
+`--no-driver-build`, `cargo-dylint` silently rebuilds a driver whose probe fails. GitHub-hosted and Ubicloud runners share `/home/runner/.rustup`, so
 assets built in CI would work there and nowhere else. If prebuilt drivers are wanted, publish
 them per toolchain and platform for the CI layout only, name that assumption in the asset name or
 documentation, and have the consumer check the `RUNPATH` at install time. Enforcing "never

@@ -1,3 +1,8 @@
+//! Cached compiler-driver validation, reuse, and optional source builds.
+//!
+//! Driver-build refusal preserves probe failures and tolerates brief Windows cache-replacement gaps
+//! without invoking the build operation.
+
 use crate::{error::warn, opts};
 use anyhow::{Context, Result, anyhow, ensure};
 use dylint_internal::{
@@ -6,8 +11,8 @@ use dylint_internal::{
 };
 use semver::Version;
 use std::{
-    env::{consts, home_dir, var_os},
-    ffi::OsString,
+    env::{consts, home_dir, join_paths, split_paths, var_os},
+    ffi::{OsStr, OsString},
     fs::{copy, create_dir_all, rename, write},
     path::{Path, PathBuf},
 };
@@ -42,6 +47,10 @@ pub fn main() -> Result<()> {
 }
 ";
 
+/// Find the cached driver for a toolchain, building it when the options allow.
+///
+/// The existing version policy accepts a driver at least as new as Dylint. Refusal mode rechecks
+/// transient Windows replacement failures before failing.
 #[cfg_attr(
     dylint_lib = "question_mark_in_expression",
     allow(question_mark_in_expression)
@@ -60,9 +69,23 @@ pub fn get(opts: &opts::Dylint, toolchain: &str) -> Result<PathBuf> {
     }
 
     let driver = driver_dir.join("dylint-driver");
-    if !driver.exists() || is_outdated(opts, toolchain, &driver)? {
-        build(opts, toolchain, &driver_dir)?;
-    }
+    let mut probe = || {
+        if driver.exists() {
+            is_outdated(toolchain, &driver).map(|outdated| {
+                if outdated {
+                    DriverStatus::Outdated
+                } else {
+                    DriverStatus::Current
+                }
+            })
+        } else {
+            Ok(DriverStatus::Missing)
+        }
+    };
+    let status = probe_driver_status(opts, cfg!(target_os = "windows"), &mut probe);
+    ensure_driver(opts, &driver, status, || {
+        build(opts, toolchain, &driver_dir)
+    })?;
 
     Ok(driver)
 }
@@ -112,28 +135,181 @@ fn dylint_drivers_default(dylint_home: Option<OsString>) -> Result<PathBuf> {
     }
 }
 
-fn is_outdated(opts: &opts::Dylint, toolchain: &str, driver: &Path) -> Result<bool> {
-    (|| -> Result<bool> {
-        let mut command = dylint_driver(toolchain, driver)?;
-        let output = command.args(["-V"]).logged_output(true)?;
-        let stdout = std::str::from_utf8(&output.stdout)?;
-        let theirs = stdout
-            .trim_end()
-            .rsplit_once(' ')
-            .map(|(_, s)| s)
-            .ok_or_else(|| anyhow!("Could not determine driver version"))?;
+/// A cached driver's status under the existing version policy.
+#[derive(Clone, Copy, Debug)]
+enum DriverStatus {
+    Missing,
+    Current,
+    Outdated,
+}
 
-        let their_version = Version::parse(theirs)
-            .with_context(|| format!("Could not parse driver version `{theirs}`"))?;
+/// Compare the cached driver's reported version with this Dylint version.
+///
+/// Execution, encoding, and version-parsing errors remain available to the caller's build or
+/// refusal policy.
+fn is_outdated(toolchain: &str, driver: &Path) -> Result<bool> {
+    let command = driver_command(toolchain, driver)?;
+    is_older(command)
+}
 
-        let our_version = Version::parse(env!("CARGO_PKG_VERSION"))?;
+/// Build the command that runs a cached driver, able to find the toolchain's libraries.
+///
+/// Every place that runs a driver directly uses this command: the version probe and
+/// `cargo dylint list`. The rustup home and the loader variable come from the process environment.
+pub(crate) fn driver_command(toolchain: &str, driver: &Path) -> Result<std::process::Command> {
+    let rustup_home = env::var(env::RUSTUP_HOME).ok().map(PathBuf::from);
+    let inherited = dylib_path_var().and_then(var_os);
+    driver_command_with(
+        toolchain,
+        driver,
+        rustup_home.as_deref(),
+        inherited.as_deref(),
+    )
+}
 
-        Ok(their_version < our_version)
-    })()
-    .or_else(|error| {
-        warn(opts, &error.to_string());
-        Ok(true)
-    })
+/// [`driver_command`] with the rustup home and the loader variable's current value supplied, so
+/// that tests need not change the environment.
+///
+/// A driver links the toolchain's `rustc_driver` library. Drivers that Dylint builds record an
+/// absolute run path to it, but a driver built elsewhere (a prebuilt download, or a toolchain moved
+/// since) may not. Putting `<rustup_home>/toolchains/<toolchain>/lib` first on the loader's search
+/// path lets such a driver answer `-V`. Without `rustup_home` the search path is unchanged, and a
+/// driver that cannot load is reported as unverifiable, never as current.
+fn driver_command_with(
+    toolchain: &str,
+    driver: &Path,
+    rustup_home: Option<&Path>,
+    inherited: Option<&OsStr>,
+) -> Result<std::process::Command> {
+    let mut command = dylint_driver(toolchain, driver)?;
+    if let (Some(var), Some(rustup_home)) = (dylib_path_var(), rustup_home) {
+        let lib = rustup_home.join("toolchains").join(toolchain).join("lib");
+        let search_path = prepend_library_dir(lib, inherited)?;
+        command.env(var, search_path);
+    }
+    Ok(command)
+}
+
+/// Name of the variable through which this platform's loader finds shared libraries.
+///
+/// Windows has no such variable here: [`dylint_driver`] already prepends the toolchain's `bin`
+/// directory to `PATH`, where its DLLs live.
+const fn dylib_path_var() -> Option<&'static str> {
+    if cfg!(windows) {
+        None
+    } else if cfg!(target_os = "macos") {
+        Some("DYLD_FALLBACK_LIBRARY_PATH")
+    } else {
+        Some("LD_LIBRARY_PATH")
+    }
+}
+
+/// Put `lib` first in a loader search path, dropping empty entries.
+///
+/// An empty entry makes the loader search the current directory, so a probe run from inside a
+/// repository could load a library from it. Unset, empty and `a::b` inherited values therefore
+/// contribute no empty entry.
+fn prepend_library_dir(lib: PathBuf, existing: Option<&OsStr>) -> Result<OsString> {
+    let inherited = existing.map(split_paths).into_iter().flatten();
+    join_paths(std::iter::once(lib).chain(inherited.filter(|path| !path.as_os_str().is_empty())))
+        .map_err(Into::into)
+}
+
+/// Run a driver command with `-V` and report whether the version it prints is older than ours.
+fn is_older(mut command: std::process::Command) -> Result<bool> {
+    let output = command.args(["-V"]).logged_output(true)?;
+    let stdout = std::str::from_utf8(&output.stdout)?;
+    let theirs = stdout
+        .trim_end()
+        .rsplit_once(' ')
+        .map(|(_, s)| s)
+        .ok_or_else(|| anyhow!("Could not determine driver version"))?;
+
+    let their_version = Version::parse(theirs)
+        .with_context(|| format!("Could not parse driver version `{theirs}`"))?;
+
+    let our_version = Version::parse(env!("CARGO_PKG_VERSION"))?;
+
+    Ok(their_version < our_version)
+}
+
+/// Probe a cached driver, retrying transient results only when refusing builds on Windows.
+///
+/// A refusal has no rebuild to fall back on, so on Windows a brief cache-replacement gap is
+/// reprobed before it fails. Default mode, and refusal mode elsewhere, probe once.
+fn probe_driver_status(
+    opts: &opts::Dylint,
+    windows: bool,
+    mut probe: impl FnMut() -> Result<DriverStatus>,
+) -> Result<DriverStatus> {
+    if opts.no_driver_build && windows {
+        retry_transient_driver_probe(&mut probe)
+    } else {
+        probe()
+    }
+}
+
+/// Reprobe transient cache-replacement results at most three times.
+///
+/// Missing entries and not-found or permission-denied I/O errors may recover after a Windows
+/// rename. Other results return immediately.
+fn retry_transient_driver_probe(
+    mut probe: impl FnMut() -> Result<DriverStatus>,
+) -> Result<DriverStatus> {
+    let mut status = probe();
+    for _ in 1..3 {
+        let retry = match &status {
+            Ok(DriverStatus::Missing) => true,
+            Err(error) => error.chain().any(|cause| {
+                cause.downcast_ref::<std::io::Error>().is_some_and(|error| {
+                    matches!(
+                        error.kind(),
+                        std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied
+                    )
+                })
+            }),
+            Ok(DriverStatus::Current | DriverStatus::Outdated) => false,
+        };
+        if !retry {
+            return status;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        status = probe();
+    }
+    status
+}
+
+/// Apply reuse, refusal, and rebuilding policy to a probed driver status.
+///
+/// The injected build operation runs only when rebuilding is allowed. Refused probe errors retain
+/// their source even when warnings are quiet.
+fn ensure_driver(
+    opts: &opts::Dylint,
+    driver: &Path,
+    status: Result<DriverStatus>,
+    build: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    let status = match status {
+        Ok(DriverStatus::Current) => return Ok(()),
+        Ok(DriverStatus::Missing) => "missing",
+        Ok(DriverStatus::Outdated) => "outdated",
+        Err(error) if opts.no_driver_build => {
+            return Err(error).context(format!(
+                "Compiler driver `{}` is unverifiable; --no-driver-build requires a prebuilt compatible driver",
+                driver.display()
+            ));
+        }
+        Err(error) => {
+            warn(opts, &error.to_string());
+            "unverifiable"
+        }
+    };
+    ensure!(
+        !opts.no_driver_build,
+        "Compiler driver `{}` is {status}; --no-driver-build requires a prebuilt compatible driver",
+        driver.display()
+    );
+    build()
 }
 
 #[cfg_attr(dylint_lib = "supplementary", allow(commented_out_code))]
@@ -382,13 +558,10 @@ mod tests {
         );
 
         build(&opts::Dylint::default(), "nightly", tempdir.path()).unwrap();
-        assert!(
-            !is_outdated(
-                &opts::Dylint::default(),
-                "nightly",
-                &tempdir.path().join("dylint-driver")
-            )
-            .unwrap()
-        );
+        assert!(!is_outdated("nightly", &tempdir.path().join("dylint-driver")).unwrap());
     }
 }
+
+#[cfg(test)]
+#[path = "no_driver_build_tests.rs"]
+mod no_driver_build_tests;

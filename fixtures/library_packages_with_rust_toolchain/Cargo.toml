@@ -6,5 +6,5 @@ publish = false
 
 [workspace.metadata.dylint]
 libraries = [
-    { git = "https://github.com/trailofbits/dylint", pattern = "examples/general" },
+    { git = "https://github.com/trailofbits/dylint", rev = "181d810680137a1831802e78f7c89adde408de36", pattern = "examples/general" },
 ]
