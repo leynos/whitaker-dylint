@@ -21,7 +21,7 @@ Each release also carries `SHA256SUMS`, covering every other asset, and `manifes
 the source commit, the host toolchain and each asset's digest, size, tool and target.
 
 The Linux x86_64 binaries are built in a container with an Ubuntu 22.04 userland (see
-[Reproducibility](#reproducibility)), so they need no glibc newer than 2.35.
+[Reproducibility]), so they need no glibc newer than 2.35.
 
 Maintaining the machinery needs Python 3.12 or later and the GitHub CLI (`gh`); see
 [the developer's guide].
@@ -136,6 +136,7 @@ them per toolchain and platform for the CI layout only, name that assumption in 
 documentation, and have the consumer check the `RUNPATH` at install time. Enforcing "never
 rebuild" additionally needs `--no-driver-build` (fork PR 1).
 
+[Reproducibility]: #reproducibility
 [the developer's guide]: developers-guide.md
 
 ### The Linux x86_64 build container
