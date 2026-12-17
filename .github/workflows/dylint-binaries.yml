@@ -1,0 +1,244 @@
+name: Dylint binaries
+
+# Builds `cargo-dylint` and `dylint-link` from this repository's source and publishes them as an
+# immutable GitHub release with SHA-256 checksums. See docs/dylint_binaries.md.
+#
+# Triggers (both are the maintainer's decision; nothing here creates a tag or a version):
+# - pushing a tag named `binaries-v*` builds that tag and publishes a release named after it;
+# - a pull request touching the build runs it as a dry run (nothing is published);
+# - `workflow_dispatch` with `dry_run` (the default) builds the selected branch and uploads the
+#   result as a workflow artifact only, and with `dry_run` off publishes the existing tag named in
+#   `tag`.
+#
+# This file deliberately does not match `v*`, which is upstream's crates.io release workflow.
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/dylint-binaries.yml
+      - .github/scripts/dylint_binaries/**
+      - Cargo.lock
+      - cargo-dylint/**
+      - dylint-link/**
+  push:
+    tags:
+      - "binaries-v*"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Build and upload workflow artifacts only; publish nothing
+        type: boolean
+        default: true
+      tag:
+        description: Existing `binaries-v*` tag to build and publish (ignored for a dry run)
+        type: string
+        default: ""
+
+concurrency:
+  group: dylint-binaries-${{ github.event.inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    name: Plan
+
+    runs-on: ubuntu-latest
+
+    outputs:
+      ref: ${{ steps.plan.outputs.ref }}
+      tag: ${{ steps.plan.outputs.tag }}
+      publish: ${{ steps.plan.outputs.publish }}
+      version: ${{ steps.versions.outputs.version }}
+      toolchain: ${{ steps.versions.outputs.toolchain }}
+
+    steps:
+      # The planning script comes from the commit that triggered the run; the build below checks
+      # out the ref the plan selects.
+      - uses: actions/checkout@v7
+
+      - id: plan
+        env:
+          EVENT: ${{ github.event_name }}
+          DRY_RUN: ${{ github.event.inputs.dry_run }}
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+          SHA: ${{ github.sha }}
+        run: bash .github/scripts/dylint_binaries/plan.sh
+
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ steps.plan.outputs.ref }}
+
+      - name: Read the version and toolchain
+        id: versions
+        run: bash .github/scripts/dylint_binaries/versions.sh
+
+  test-scripts:
+    name: Test the release scripts
+
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - run: python3 -I .github/scripts/dylint_binaries/test_release.py
+
+      - run: python3 -I .github/scripts/dylint_binaries/test_package.py
+
+      - run: python3 -I .github/scripts/dylint_binaries/test_smoke.py
+
+      - run: python3 -I .github/scripts/dylint_binaries/test_workflow.py
+
+  build:
+    name: Build (${{ matrix.target }})
+
+    needs: [plan, test-scripts]
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Whitaker's installer consumes these five targets. The x86_64 Linux leg stays on 22.04
+          # so the binaries need no glibc newer than 2.35, which is Whitaker's published floor.
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+          - os: macos-15-intel
+            target: x86_64-apple-darwin
+          - os: macos-latest
+            target: aarch64-apple-darwin
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+
+    runs-on: ${{ matrix.os }}
+
+    timeout-minutes: 60
+
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.plan.outputs.ref }}
+          fetch-depth: 0
+
+      - name: Build
+        run: .github/scripts/dylint_binaries/build.sh "${{ matrix.target }}"
+
+      - name: Package
+        run: |
+          set -euo pipefail
+          py=$(command -v python3 || command -v python)
+          SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
+          export SOURCE_DATE_EPOCH
+          "$py" -I .github/scripts/dylint_binaries/package.py "${{ matrix.target }}" "${{ needs.plan.outputs.version }}" target dist
+
+      - name: Smoke test the packaged binaries
+        run: |
+          set -euo pipefail
+          py=$(command -v python3 || command -v python)
+          "$py" -I .github/scripts/dylint_binaries/smoke.py "${{ matrix.target }}" "${{ needs.plan.outputs.version }}" dist
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+
+  reproducible:
+    name: Rebuild and compare (x86_64-unknown-linux-gnu)
+
+    needs: [plan, build]
+
+    runs-on: ubuntu-22.04
+
+    timeout-minutes: 60
+
+    steps:
+      # A second checkout in a different directory, so the comparison also covers path
+      # independence, which `--remap-path-prefix` is meant to provide.
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.plan.outputs.ref }}
+          fetch-depth: 0
+          path: second/checkout
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist-x86_64-unknown-linux-gnu
+          path: first
+
+      - name: Rebuild
+        working-directory: second/checkout
+        run: |
+          set -euo pipefail
+          .github/scripts/dylint_binaries/build.sh x86_64-unknown-linux-gnu
+          SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
+          export SOURCE_DATE_EPOCH
+          python3 -I .github/scripts/dylint_binaries/package.py x86_64-unknown-linux-gnu "${{ needs.plan.outputs.version }}" target ../dist
+
+      - name: Compare
+        run: |
+          set -euo pipefail
+          status=0
+          for f in first/*.tgz; do
+            name=$(basename "$f")
+            a=$(sha256sum "$f" | cut -d' ' -f1)
+            b=$(sha256sum "second/dist/$name" | cut -d' ' -f1)
+            if [[ "$a" = "$b" ]]; then
+              echo "reproduced $name $a" | tee -a "$GITHUB_STEP_SUMMARY"
+            else
+              echo "DIFFERENT $name first=$a second=$b" | tee -a "$GITHUB_STEP_SUMMARY"
+              status=1
+            fi
+          done
+          exit "$status"
+
+  publish:
+    name: ${{ needs.plan.outputs.publish == 'true' && 'Publish' || 'Assemble (dry run)' }}
+
+    needs: [plan, build, reproducible, test-scripts]
+
+    permissions:
+      contents: write
+
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.plan.outputs.ref }}
+          fetch-depth: 0
+
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: dist-*
+          merge-multiple: true
+          path: dist
+
+      - name: Assemble the checksum set and manifest
+        run: |
+          set -euo pipefail
+          python3 -I .github/scripts/dylint_binaries/release.py assemble dist "${{ needs.plan.outputs.tag || 'dry-run' }}" "$(git rev-parse HEAD)" "${{ needs.plan.outputs.toolchain }}"
+          (cd dist && sha256sum --check --quiet SHA256SUMS)
+          tee -a "$GITHUB_STEP_SUMMARY" < dist/SHA256SUMS
+
+      - name: Publish the release
+        if: needs.plan.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I .github/scripts/dylint_binaries/release.py publish dist "${{ needs.plan.outputs.tag }}" "$(git rev-parse HEAD)" "${{ github.repository }}"
+
+      - name: Keep the dry-run result
+        if: needs.plan.outputs.publish != 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-dry-run
+          path: dist/*
+          if-no-files-found: error
