@@ -90,6 +90,54 @@ fn outdated_cached_driver_refusal_does_not_replace_the_driver() -> io::Result<()
     Ok(())
 }
 
+/// Check that `cargo dylint list` runs the cached driver with the toolchain's library directory
+/// first on the loader's search path, as the version probe does.
+///
+/// The stub driver records the loader variable it was started with. Nothing here installs a
+/// toolchain or runs a compiler.
+#[cfg(unix)]
+#[cfg_attr(dylint_lib = "general", allow(non_thread_safe_call_in_test))]
+#[test]
+fn list_runs_the_driver_with_the_toolchain_library_directory() -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    const EXECUTABLE_DRIVER_MODE: u32 = 0o755;
+
+    let loader_var = if cfg!(target_os = "macos") {
+        "DYLD_FALLBACK_LIBRARY_PATH"
+    } else {
+        "LD_LIBRARY_PATH"
+    };
+    let tempdir = tempdir()?;
+    let library = create_library(&tempdir)?;
+    let empty_path = tempdir_in(&tempdir)?;
+    let rustup_home = tempdir_in(&tempdir)?;
+    let record = tempdir.path().join("loader-path.txt");
+    let driver_contents = format!(
+        "#!/bin/sh\ncase \"$1\" in\n  -V) printf 'dylint-driver {version}\\n' ;;\n  *) printf '%s' \"${loader_var}\" > '{record}' ;;\nesac\n",
+        version = env!("CARGO_PKG_VERSION"),
+        record = record.display(),
+    );
+    let driver = create_cached_driver(&tempdir, driver_contents.as_bytes())?;
+    fs::set_permissions(&driver, fs::Permissions::from_mode(EXECUTABLE_DRIVER_MODE))?;
+
+    let output = list_command(&tempdir, &empty_path, &rustup_home, library.path(), false)
+        .env_remove(loader_var)
+        .output()?;
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let recorded = fs::read_to_string(&record)?;
+    let expected = rustup_home
+        .path()
+        .join("toolchains/no-driver-build-test/lib");
+    assert_eq!(expected.display().to_string(), recorded);
+    Ok(())
+}
+
 fn create_library(tempdir: &TempDir) -> io::Result<NamedTempFile> {
     Builder::new()
         .prefix(&format!("{}refusal", consts::DLL_PREFIX))

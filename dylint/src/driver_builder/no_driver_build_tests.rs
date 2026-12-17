@@ -385,3 +385,41 @@ fn the_probe_search_path_has_no_empty_entries() -> Result<()> {
     }
     Ok(())
 }
+
+/// Check that only refusal mode on Windows reprobes a transient result, and that every other
+/// combination probes exactly once.
+#[test]
+fn only_refusal_on_windows_retries_the_probe() {
+    for (no_driver_build, windows, expected_probes) in [
+        (true, true, 2),
+        (false, true, 1),
+        (true, false, 1),
+        (false, false, 1),
+    ] {
+        let opts = opts::Dylint {
+            no_driver_build,
+            ..Default::default()
+        };
+        let calls = Cell::new(0);
+        let mut responses = [Ok(DriverStatus::Missing), Ok(DriverStatus::Current)].into_iter();
+        let status = probe_driver_status(&opts, windows, || {
+            calls.set(calls.get() + 1);
+            responses.next().unwrap_or(Ok(DriverStatus::Current))
+        });
+        assert_eq!(
+            expected_probes,
+            calls.get(),
+            "refusing builds: {no_driver_build}, Windows: {windows}"
+        );
+        let expected_status = if expected_probes == 2 {
+            "Current"
+        } else {
+            "Missing"
+        };
+        assert_eq!(
+            expected_status,
+            format!("{:?}", status.unwrap_or(DriverStatus::Outdated)),
+            "refusing builds: {no_driver_build}, Windows: {windows}"
+        );
+    }
+}

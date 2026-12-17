@@ -82,11 +82,7 @@ pub fn get(opts: &opts::Dylint, toolchain: &str) -> Result<PathBuf> {
             Ok(DriverStatus::Missing)
         }
     };
-    let status = if opts.no_driver_build && cfg!(target_os = "windows") {
-        retry_transient_driver_probe(&mut probe)
-    } else {
-        probe()
-    };
+    let status = probe_driver_status(opts, cfg!(target_os = "windows"), &mut probe);
     ensure_driver(opts, &driver, status, || {
         build(opts, toolchain, &driver_dir)
     })?;
@@ -235,6 +231,22 @@ fn is_older(mut command: std::process::Command) -> Result<bool> {
     let our_version = Version::parse(env!("CARGO_PKG_VERSION"))?;
 
     Ok(their_version < our_version)
+}
+
+/// Probe a cached driver, retrying transient results only when refusing builds on Windows.
+///
+/// A refusal has no rebuild to fall back on, so on Windows a brief cache-replacement gap is
+/// reprobed before it fails. Default mode, and refusal mode elsewhere, probe once.
+fn probe_driver_status(
+    opts: &opts::Dylint,
+    windows: bool,
+    mut probe: impl FnMut() -> Result<DriverStatus>,
+) -> Result<DriverStatus> {
+    if opts.no_driver_build && windows {
+        retry_transient_driver_probe(&mut probe)
+    } else {
+        probe()
+    }
 }
 
 /// Reprobe transient cache-replacement results at most three times.
