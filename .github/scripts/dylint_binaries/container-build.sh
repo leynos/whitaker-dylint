@@ -25,7 +25,8 @@ image=dylint-build:local
 
 # Rootless Podman maps the calling user to a different one unless told to keep the id.
 user=(--user "$(id -u):$(id -g)")
-if "$engine" --version 2>&1 | grep -qi podman; then
+engine_version=$("$engine" --version 2>&1 || true)
+if [[ "${engine_version,,}" == *podman* ]]; then
     user+=(--userns=keep-id)
 fi
 
