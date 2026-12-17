@@ -101,8 +101,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Whitaker's installer consumes these five targets. The x86_64 Linux leg stays on 22.04
-          # so the binaries need no glibc newer than 2.35, which is Whitaker's published floor.
+          # Whitaker's installer consumes these five targets. The x86_64 Linux leg builds in the
+          # pinned container image (see docs/dylint_binaries.md), whose Ubuntu 22.04 userland keeps
+          # the binaries to glibc 2.35, Whitaker's published floor. The runner stays on 22.04 so
+          # that the `reproducible` job, which runs on 24.04, always compares two different hosts.
           - os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
           - os: ubuntu-24.04-arm
@@ -129,7 +131,13 @@ jobs:
           fetch-depth: 0
 
       - name: Build
-        run: .github/scripts/dylint_binaries/build.sh "${{ matrix.target }}"
+        run: |
+          set -euo pipefail
+          script=build.sh
+          if [[ "${{ matrix.target }}" == x86_64-unknown-linux-gnu ]]; then
+            script=container-build.sh
+          fi
+          ".github/scripts/dylint_binaries/$script" "${{ matrix.target }}"
 
       - name: Package
         run: |
@@ -156,7 +164,9 @@ jobs:
 
     needs: [plan, build]
 
-    runs-on: ubuntu-22.04
+    # A different runner image from the first build's (ubuntu-22.04), on purpose: every run then
+    # compares two different hosts, so anything the build takes from the host fails here at once.
+    runs-on: ubuntu-24.04
 
     timeout-minutes: 60
 
@@ -178,7 +188,7 @@ jobs:
         working-directory: second/checkout
         run: |
           set -euo pipefail
-          .github/scripts/dylint_binaries/build.sh x86_64-unknown-linux-gnu
+          .github/scripts/dylint_binaries/container-build.sh x86_64-unknown-linux-gnu
           SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
           export SOURCE_DATE_EPOCH
           python3 -I .github/scripts/dylint_binaries/package.py x86_64-unknown-linux-gnu "${{ needs.plan.outputs.version }}" target ../dist

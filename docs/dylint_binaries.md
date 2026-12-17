@@ -20,7 +20,8 @@ For each of five targets (`x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu
 Each release also carries `SHA256SUMS`, covering every other asset, and `manifest.json`, recording
 the source commit, the host toolchain and each asset's digest, size, tool and target.
 
-The Linux x86_64 binaries are built on Ubuntu 22.04, so they need no glibc newer than 2.35.
+The Linux x86_64 binaries are built in a container with an Ubuntu 22.04 userland (see
+[Reproducibility](#reproducibility)), so they need no glibc newer than 2.35.
 
 Maintaining the machinery needs Python 3.12 or later and the GitHub CLI (`gh`); see
 [the developer's guide].
@@ -136,3 +137,27 @@ documentation, and have the consumer check the `RUNPATH` at install time. Enforc
 rebuild" additionally needs `--no-driver-build` (fork PR 1).
 
 [the developer's guide]: developers-guide.md
+
+### The Linux x86_64 build container
+
+The C compiler, linker and libc headers affect the binaries (libgit2 and libz are compiled from C),
+and a GitHub runner image changes them without notice. The Linux x86_64 build therefore runs inside
+the image defined in `.github/scripts/dylint_binaries/build-image/Dockerfile`: a base image pinned
+by digest, with packages installed from a dated snapshot of the Ubuntu archive
+(`snapshot.ubuntu.com`) over HTTPS with signature checking on. Both the `Build` job's x86_64 leg
+and the `Rebuild and compare` job run `.github/scripts/dylint_binaries/container-build.sh`, so the
+image and the way it is run have one definition.
+
+- Rust is the pinned toolchain from the `toolchain` file. `build.sh` installs it with the runner's
+  `rustup` into a `RUSTUP_HOME` that the container mounts at the same path.
+- The container runs as the calling user, with the checkout and the Cargo and rustup directories
+  mounted at their host paths, so `--remap-path-prefix` and file ownership behave as on the host.
+- Only `HOME`, `CARGO_HOME`, `RUSTUP_HOME` and `PATH` are passed in. No credentials are.
+- The first build runs on `ubuntu-22.04` and the rebuild on `ubuntu-24.04`, permanently, so every
+  run compares two different runner images.
+
+To update the C toolchain, change the base image digest or the snapshot date in the Dockerfile.
+The archives change when either does, so do it deliberately, not in the middle of a release.
+
+The aarch64 Linux build has the same exposure to its runner image, but no job rebuilds and
+compares it, so it still uses the runner's own toolchain and its reproducibility is not checked.
