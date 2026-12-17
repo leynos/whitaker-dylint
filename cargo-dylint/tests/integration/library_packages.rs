@@ -16,6 +16,13 @@ use tempfile::{tempdir, tempdir_in};
 // smoelius: "Separate lints into categories" commit
 const REV: &str = "402fc24351c60a3c474e786fd76aa66aa8638d55";
 
+// leynos: The upstream `v6.6.0` commit. Tests that fetch a library from upstream use this revision
+// rather than upstream's default branch, which moves and asks for toolchains that are not
+// preinstalled (see the "Preinstall toolchains" step in `.github/workflows/ci.yml`). This
+// revision's libraries use `nightly-2026-10-01`, which this repository's own examples also use, so
+// it is preinstalled.
+const UPSTREAM_REV: &str = "181d810680137a1831802e78f7c89adde408de36";
+
 #[test]
 fn array_pattern() {
     let assert = cargo_bin_cmd!("cargo-dylint")
@@ -97,7 +104,7 @@ fn invalid_pattern() {
 [workspace.metadata.dylint]
 libraries = [
     {{ git = "https://github.com/trailofbits/dylint", pattern = "examples/general/crate_wide_allow", rev = "{REV}" }},
-    {{ git = "https://github.com/trailofbits/dylint", pattern = "{pattern}" }},
+    {{ git = "https://github.com/trailofbits/dylint", pattern = "{pattern}", rev = "{UPSTREAM_REV}" }},
 ]
 "#,
         )
@@ -424,6 +431,7 @@ fn list() {
         r#"
 [[workspace.metadata.dylint.libraries]]
 git = "https://github.com/trailofbits/dylint"
+rev = "{UPSTREAM_REV}"
 pattern = "examples/general/crate_wide_allow"
 "#,
     )
@@ -572,6 +580,7 @@ fn nonexistent_git_library() {
         r#"
 [[workspace.metadata.dylint.libraries]]
 git = "https://github.com/trailofbits/dylint"
+rev = "{UPSTREAM_REV}"
 pattern = "examples/general/crate_wide_allow"
 "#
     )
@@ -588,6 +597,7 @@ pattern = "examples/general/crate_wide_allow"
         r#"
 [[workspace.metadata.dylint.libraries]]
 git = "https://github.com/trailofbits/dylint"
+rev = "{UPSTREAM_REV}"
 pattern = "examples/general/nonexistent_library"
 "#
     )
@@ -742,6 +752,7 @@ fn unknown_keys() {
         r#"
 [[workspace.metadata.dylint.libraries]]
 git = "https://github.com/trailofbits/dylint"
+rev = "{UPSTREAM_REV}"
 pattern = "examples/general/crate_wide_allow"
 "#,
     )
