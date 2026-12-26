@@ -59,4 +59,23 @@ artefact.
 guarded with `if: github.repository == 'trailofbits/dylint'`, so it does
 nothing in this fork.
 
+## Local gates
+
+The `Makefile` holds the fork's gates, which `AGENTS.md` lists in the order to
+run them. `make lint`, `make typecheck` and `make test` cover `cargo-dylint`,
+`dylint` and `dylint_testing`. `make test` runs library and binary unit tests,
+one at a time, and leaves integration tests to CI. `make markdownlint` also
+runs `make spelling`. Both `make markdownlint` and `make nixie` run
+`make owned-markdown` first, which fails when a document listed in
+`OWNED_MARKDOWN` is missing.
+
+Tool requirements:
+
+- `rustup`, with a stable toolchain for the gates and a nightly with `rustfmt`
+  for `make check-fmt`. The unit tests install further toolchains, so point
+  `RUSTUP_HOME` at a disposable directory.
+- `uv`, which runs `typos-config-builder` for `make spelling`.
+- `markdownlint-cli2`, for `make markdownlint`.
+- `nixie`, for `make nixie`.
+
 [Prebuilt Dylint binaries]: dylint_binaries.md
