@@ -1,0 +1,53 @@
+# Repository-specific exceptions to the shared en-GB-oxendict policy.
+
+schema = 1
+
+[oxford]
+stems = []
+
+[words]
+accepted = []
+
+[words.corrections]
+
+[patterns]
+ignore = [
+  # Inline code spans are masked; the shared dictionary does not mask them yet.
+  '`[^`\n]+`',
+]
+
+[files]
+# This repository follows `trailofbits/dylint`, whose sources and documentation
+# use American spelling. Rewriting them would break later merges, so upstream's
+# paths are excluded and only the fork's own documents are checked.
+exclude = [
+  ".dockerignore",
+  ".gitattributes",
+  ".github/",
+  ".gitignore",
+  "CHANGELOG.md",
+  "CODEOWNERS",
+  "CONTRIBUTING.md",
+  "Cargo.lock",
+  "Cargo.toml",
+  "LICENSE-APACHE",
+  "LICENSE-MIT",
+  "README.md",
+  "cargo-dylint/",
+  "clippy.toml",
+  "docs/2024-10-11 Linting with Dylint (EuroRust).pdf",
+  "docs/how_dylint_works.md",
+  "driver/",
+  "dylint/",
+  "dylint-link/",
+  "dylint.toml",
+  "examples/",
+  "expensive/",
+  "fixtures/",
+  "internal/",
+  "nightly/",
+  "rustfmt.toml",
+  "scheduled/",
+  "scripts/",
+  "utils/",
+]
