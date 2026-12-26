@@ -1,12 +1,30 @@
 # Documentation contents
 
-Documents the fork maintains:
+Documents the fork maintains.
 
-- [Users' guide](users-guide.md): what the fork adds and where to read about it.
-- [Developers' guide](developers-guide.md): the fork's release machinery.
-- [Prebuilt Dylint binaries](dylint_binaries.md): what a release contains.
-- [Nightly compatibility](nightly_compatibility.md): supported toolchains.
-- [Documentation style guide](documentation-style-guide.md): how to write here.
-- [Agent instructions](../AGENTS.md): gates and conventions for contributors.
+## Index
 
-Upstream's documentation starts at the [repository README](../README.md).
+- [Documentation contents] (this file).
+
+## Using the fork
+
+- [Users' guide], what the fork adds, with a first example.
+- [Prebuilt Dylint binaries], what a release contains.
+- [Nightly compatibility], supported toolchains.
+
+## Contributing
+
+- [Developers' guide], the fork's release machinery.
+- [Agent instructions], gates and conventions for contributors.
+- [Documentation style guide], how to write here.
+
+Upstream's documentation starts at the [repository README].
+
+[Agent instructions]: ../AGENTS.md
+[Developers' guide]: developers-guide.md
+[Documentation contents]: contents.md
+[Documentation style guide]: documentation-style-guide.md
+[Nightly compatibility]: nightly_compatibility.md
+[Prebuilt Dylint binaries]: dylint_binaries.md
+[Users' guide]: users-guide.md
+[repository README]: ../README.md

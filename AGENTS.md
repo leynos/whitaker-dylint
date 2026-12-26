@@ -28,10 +28,10 @@ directory, and leave the integration tests to CI.
 ## Documentation
 
 Follow `docs/documentation-style-guide.md`. `docs/contents.md` lists the
-documents the fork maintains. The checks under `make markdownlint` cover those
-only. Add a new document of the fork's own to
-`OWNED_MARKDOWN` in the `Makefile` and leave it out of the exclusions in
-`typos.local.toml`. The gates fail if a listed file is missing.
+documents the fork maintains. The Markdown lint covers the documents listed in
+`OWNED_MARKDOWN` in the `Makefile`, and the gates fail if a listed file is
+missing. Add a new document of the fork's own to `OWNED_MARKDOWN` and leave it
+out of those exclusions.
 
 <!-- typos-config-builder:agents-md:start -->
 

@@ -14,9 +14,9 @@ typecheck:
 	cargo check $(CARGO_PACKAGES) --all-targets --all-features
 
 test:
-	# Unit tests only. Some of them install toolchain components, and parallel
+	# Library and binary unit tests only. Some of them install toolchain components, and parallel
 	# installs into one RUSTUP_HOME collide, so they run one at a time.
-	cargo test $(CARGO_PACKAGES) --lib -- --test-threads=1
+	cargo test $(CARGO_PACKAGES) --lib --bins -- --test-threads=1
 
 UV ?= uv
 UV_ENV = UV_CACHE_DIR=.uv-cache UV_TOOL_DIR=.uv-tools
