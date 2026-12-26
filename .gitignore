@@ -1,3 +1,9 @@
 rust.git/
 target*/
 warnings.json
+
+# Spelling-check caches
+.typos-oxendict-base.json
+.typos-oxendict-base.toml
+.uv-cache/
+.uv-tools/
